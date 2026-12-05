@@ -3637,7 +3637,10 @@ function MisIncentivos({ventas,empleadas,sesion,cfgInc,ventasPerfumeReg,setVenta
   const comisionImpulso=cfgInc.comisionImpulso||0;
   const miGananciaImpulsos=misImpulsos*comisionImpulso;
   const colorBarra=pct>=100?"#4caf50":pct>=70?"#4db6e4":"#f59e0b";
+  // 🙈 A Dayana Pacheco no se le muestra la meta del mes ni el bono por meta
+  const ocultarMeta=(()=>{const n=String(sesion?.nombre||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase();return n.includes("dayana")&&n.includes("pacheco");})();
   return(<div style={{padding:"4px 4px 20px"}}>
+    {!ocultarMeta&&<>
     <div style={{background:"linear-gradient(135deg,#1a3c5e,#2563a8)",borderRadius:14,padding:"18px",marginBottom:14,color:"#fff",boxShadow:"0 4px 16px rgba(26,60,94,.3)"}}>
       <div style={{fontSize:12,fontWeight:600,color:"#a0c4da",textTransform:"uppercase",letterSpacing:0.5}}>🎯 Meta grupal del mes</div>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-end",marginTop:4}}>
@@ -3665,6 +3668,7 @@ function MisIncentivos({ventas,empleadas,sesion,cfgInc,ventasPerfumeReg,setVenta
       </div>
       <div style={{fontSize:11,color:"#aaa",marginTop:10,textAlign:"center"}}>Se actualiza en tiempo real según las ventas del mes. Se confirma al cierre de mes.</div>
     </Card>
+    </>}
 
     <Card title="🎁 Mis impulsaciones de promos este mes">
       <div style={{display:"flex",gap:10,marginBottom:6}}>
@@ -4683,7 +4687,7 @@ function ServicioBuscador({servId,piezas,servicios,onServChange,onPiezasChange})
 
 // 🛍️ PRODUCTOS — buscador de productos para agregarlos a una venta (muestra stock disponible; no deja pasar de lo que hay)
 function ProductoBuscador({productoId,piezas,productos,onProdChange,onPiezasChange}){
-  const selP=productos.find(p=>p.id===productoId)||productos[0];
+  const selP=productos.find(p=>p.id===productoId)||null;
   const [busq,setBusq]=useState("");
   const [open,setOpen]=useState(false);
   const filtrados=busq?productos.filter(p=>(p.nombre||"").toLowerCase().includes(busq.toLowerCase())).slice(0,8):productos.slice(0,8);
@@ -4693,7 +4697,7 @@ function ProductoBuscador({productoId,piezas,productos,onProdChange,onPiezasChan
         <input
           style={{...S.inp}}
           placeholder="Escribir para buscar producto..."
-          value={open?busq:(selP?`${selP.nombre} — $${(selP.precio||0).toFixed(2)} (stock ${selP.stock})`:"Sin productos en catálogo")}
+          value={open?busq:(selP?`${selP.nombre} — $${(selP.precio||0).toFixed(2)} (stock ${selP.stock})`:(productos.length?"Toca aquí y elige el producto":"Sin productos en catálogo"))}
           onFocus={()=>{setOpen(true);setBusq("");}}
           onChange={e=>{setBusq(e.target.value);setOpen(true);}}
           onBlur={()=>setTimeout(()=>setOpen(false),200)}
@@ -4984,7 +4988,9 @@ function NuevaVenta({ventas,setVentas,clientes,setClientes,empleadas,setTicket,s
   };
   const setTipoItem=(i,tipo)=>{
     const c=[...items];
-    c[i]={...c[i],custom:tipo==="custom",esProducto:tipo==="producto"};
+    // 🔧 Al pasar a "Producto" se elige de una vez el primer producto con stock (antes la pantalla mostraba uno pero no quedaba elegido: total $0.00)
+    const prodInicial=tipo==="producto"&&!c[i].productoId?(productosActivos.find(p=>p.stock>0)||productosActivos[0])?.id??null:c[i].productoId;
+    c[i]={...c[i],custom:tipo==="custom",esProducto:tipo==="producto",productoId:prodInicial};
     setItems(c);
   };
   const validarCupon=()=>{
@@ -5835,7 +5841,9 @@ function Pendientes({ventas,empleadas,setTicket,addAbono,setVentas,upsertVenta})
   const [filtro,setFiltro]=useState("todos");const [busq,setBusq]=useState("");
   const porCob=ventas.filter(v=>!pagada(v)&&!v.anulada);
   const porEnt=ventas.filter(v=>pagada(v)&&!v.anulada&&(v.estado||"recibido")!=="entregado");
-  const lista=filtro==="cobrar"?porCob:filtro==="entregar"?porEnt:[...porCob,...porEnt];
+  const autorizadas=ventas.filter(v=>!v.anulada&&v.excepcionPagoPromo).sort((a,b)=>(b.fecha||"").localeCompare(a.fecha||""));
+  const autPend=autorizadas.filter(v=>!pagada(v));
+  const lista=filtro==="autorizadas"?autorizadas:filtro==="cobrar"?porCob:filtro==="entregar"?porEnt:[...porCob,...porEnt];
   const dedup=lista.filter((v,i,a)=>a.findIndex(x=>x.folio===v.folio)===i);
   const filtrados=busq?dedup.filter(v=>v.clienteNombre?.toLowerCase().includes(busq.toLowerCase())||(v.folio||"").toLowerCase().includes(busq.toLowerCase())):dedup;
   const totCob=porCob.reduce((a,v)=>a+saldo(v),0);
@@ -5851,9 +5859,28 @@ function Pendientes({ventas,empleadas,setTicket,addAbono,setVentas,upsertVenta})
         </div>
       </div>
       <div style={{display:"flex",gap:8,marginBottom:12,flexWrap:"wrap"}}>
-        {[{id:"todos",l:"📋 Todos"},{id:"cobrar",l:"💸 Cobro"},{id:"entregar",l:"📦 Retiro"}].map(f=><button key={f.id} style={{...S.pill,...(filtro===f.id?S.pillA:{}),fontSize:12}} onClick={()=>setFiltro(f.id)}>{f.l}</button>)}
+        {[{id:"todos",l:"📋 Todos"},{id:"cobrar",l:"💸 Cobro"},{id:"entregar",l:"📦 Retiro"},{id:"autorizadas",l:`🔑 Autorizadas promo (${autorizadas.length})`}].map(f=><button key={f.id} style={{...S.pill,...(filtro===f.id?S.pillA:{}),fontSize:12}} onClick={()=>setFiltro(f.id)}>{f.l}</button>)}
       </div>
       <input style={{...S.inp,marginBottom:12}} placeholder="🔍 Buscar cliente o folio..." value={busq} onChange={e=>setBusq(e.target.value)}/>
+      {filtro==="autorizadas"&&(
+        <div style={{background:"#fff8e1",border:"1.5px solid #f59e0b",borderRadius:12,padding:"10px 12px",marginBottom:12}}>
+          <div style={{fontWeight:800,color:"#8a5a00",fontSize:14,marginBottom:6}}>🔑 Ventas de promo autorizadas sin pago completo: {autorizadas.length} · faltan cobrar {autPend.length} (${autPend.reduce((a,v)=>a+saldo(v),0).toFixed(2)})</div>
+          {autorizadas.length===0?<div style={{fontSize:12,color:"#8a5a00"}}>Todavía no hay ventas autorizadas con código.</div>:
+          <div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:12,minWidth:520}}>
+            <thead><tr style={{color:"#8a5a00",textAlign:"left"}}><th style={{padding:"4px 6px"}}>Fecha</th><th style={{padding:"4px 6px"}}>Cliente · folio</th><th style={{padding:"4px 6px"}}>Motivo</th><th style={{padding:"4px 6px"}}>Registró</th><th style={{padding:"4px 6px",textAlign:"right"}}>Total</th><th style={{padding:"4px 6px",textAlign:"right"}}>Debe</th></tr></thead>
+            <tbody>{autorizadas.map(v=>(
+              <tr key={v.folio} style={{borderTop:"1px solid #f3e2b8"}}>
+                <td style={{padding:"4px 6px",whiteSpace:"nowrap"}}>{fmtD(fechaLocal(v.fecha))}</td>
+                <td style={{padding:"4px 6px"}}><strong>{v.clienteNombre}</strong><div style={{color:"#888",fontSize:11}}>{v.folio}</div></td>
+                <td style={{padding:"4px 6px"}}>{v.excepcionPagoPromo.motivo}</td>
+                <td style={{padding:"4px 6px"}}>{v.excepcionPagoPromo.registradaPor||"—"}</td>
+                <td style={{padding:"4px 6px",textAlign:"right"}}>${(v.total||0).toFixed(2)}</td>
+                <td style={{padding:"4px 6px",textAlign:"right",fontWeight:800,color:saldo(v)>0?"#c62828":"#2e7d32"}}>{saldo(v)>0?`$${saldo(v).toFixed(2)}`:"✅ Pagado"}</td>
+              </tr>
+            ))}</tbody>
+          </table></div>}
+        </div>
+      )}
       {filtrados.length===0?<div style={{textAlign:"center",padding:"30px",color:"#aaa"}}><div style={{fontSize:36}}>🎉</div><div>Sin pendientes</div></div>
         :filtrados.map(v=><PendienteItem key={v.folio} v={v} empleadas={empleadas} setTicket={setTicket} addAbono={addAbono} setVentas={setVentas} upsertVenta={upsertVenta}/>)}
     </div>
@@ -10022,7 +10049,10 @@ function CierreCaja({cajas=[],ventas,empleadas,onLogout,onCierreListo,onResetCie
   const sesId=sesion?._sesId||Date.now().toString();
   const CK="ll_cierre_"+hoy+"_"+uid+"_"+sesId;
   const [modo,setModo]=useState(()=>{if(aperturaForzada)return"cierre";try{return localStorage.getItem(AK)?"cierre":"apertura";}catch{return"apertura";}});
-  const [ap,setAp]=useState(()=>{if(aperturaForzada)return aperturaForzada;try{const a=localStorage.getItem(AK);return a?JSON.parse(a):null;}catch{return null;}});
+  const [apState,setAp]=useState(()=>{if(aperturaForzada)return aperturaForzada;try{const a=localStorage.getItem(AK);return a?JSON.parse(a):null;}catch{return null;}});
+  // 🔧 Se lee SIEMPRE la apertura vigente: si cerró a las 14h y volvió a abrir a las 18h, el cierre nuevo
+  // debe usar la apertura de las 18h (antes se quedaba con la de la mañana y decía "ya fue confirmado").
+  const ap=aperturaForzada||(()=>{try{const a=localStorage.getItem(AK);return a?JSON.parse(a):null;}catch{return null;}})()||apState;
   // cg: cierre de ESTA sesion (no del dia completo)
   // cg SIEMPRE empieza null - nunca leer del localStorage al montar
   // Esto garantiza que cada sesion empieza con cierre limpio
@@ -10033,7 +10063,10 @@ function CierreCaja({cajas=[],ventas,empleadas,onLogout,onCierreListo,onResetCie
   const cierreHoyNube=(cajas||[]).find(c=>c.tipo==="cierre"&&!c.anulado&&String(c.empleadaId)===String(uid)&&(
     (ap?.id&&c.aperturaId===ap.id)||(!ap?.id&&c.sesId&&c.sesId===sesId)
   ));
-  const cgV=cg||cierreHoyNube||null;
+  // El cierre recién confirmado solo cuenta si es de ESTA apertura (para un turno nuevo empieza limpio)
+  const cgEste=cg&&(!ap?.id||cg.aperturaId===ap.id)?cg:null;
+  const cgV=cgEste||cierreHoyNube||null;
+  useEffect(()=>{if(cg&&ap?.id&&cg.aperturaId!==ap.id){setCg(null);setPaso(0);setRevisado(false);setBills(Object.fromEntries(BILLETES.map(b=>[b,""])));setCoins(Object.fromEntries(MONEDAS.map(m=>[m,""])));}},[ap?.id]);
   const [aEmp,setAEmp]=useState(empleadas[0]?.id||null);const [fondo,setFondo]=useState("20.00");
   // empId ya no se usa — el cierre filtra por sesion.id automaticamente
   const [bills,setBills]=useState(()=>Object.fromEntries(BILLETES.map(b=>[b,""])));
@@ -10177,9 +10210,10 @@ function CierreCaja({cajas=[],ventas,empleadas,onLogout,onCierreListo,onResetCie
   };
   const confirmar=()=>{
     const hoyC=aperturaForzada?(ap?.dia||hoy):fechaHoyLocal();
-    if(cierreHoyNube||cg){alert("Este cierre ya fue confirmado y no se puede repetir. Para otro turno, abre caja nuevamente.");return;}
+    if(cierreHoyNube||cgEste){alert("Este cierre ya fue confirmado y no se puede repetir. Para otro turno, abre caja nuevamente.");return;}
     const d={id:"ci_"+hoyC+"_"+(sesion?.id||"x")+"_"+Date.now(),tipo:"cierre",dia:hoyC,empleadaId:sesion?.id,fecha:new Date().toISOString(),emp:sesion?.nombre||"",bills,coins,totEf,fd,efN,tPic:0,tJep:0,totTr:espTr,totTa:espTa,dEf,dTr:0,dTa:0,dTot:dEf,soloEfectivo:true,aperturaId:ap?.id||null,desdeApertura:ap?.fecha||null,sesId,...(aperturaForzada?{cierrePendiente:true,tardio:hoyC!==fechaHoyLocal()}:{}),difTipo:dEf>0?"sobrante":dEf<0?"faltante":"cuadra",estadoRevision:"pendiente",espEf,espEfBruto,espTr,espTa,espTot,totMisSalidas,misSalidas,nv:todosAbonos.length,tv:todosAbonos.reduce((a,ab)=>a+ab.monto,0)};
-    try{localStorage.setItem(CK,JSON.stringify(d));if(ap?.id)localStorage.setItem("ll_ap_cerrada_"+ap.id,"1");}catch{}
+    // 🔑 Al cerrar, esa apertura queda CERRADA: se borra de este equipo para que el próximo turno pida abrir caja de nuevo
+    try{localStorage.setItem(CK,JSON.stringify(d));if(ap?.id)localStorage.setItem("ll_ap_cerrada_"+ap.id,"1");if(!aperturaForzada)localStorage.removeItem(AK);}catch{}
     if(upsertCaja)upsertCaja(d); // ☁️ cierre guardado en la nube
     setCg(d);
     if(onCierreListo)onCierreListo();
@@ -11657,7 +11691,9 @@ function AppContent({sesion,onLogout}){
   const CK="ll_cierre_"+hoy+"_"+sesion.id+"_"+sesId;
   // 🔒 Se leen de localStorage al montar: así, si la página se refresca, NO se pide abrir caja de nuevo
   // (solo se vuelve a pedir si de verdad se hizo un cierre de caja, o si es un turno/día nuevo).
-  const [cajaOk,setCajaOk]=useState(()=>{try{return !!localStorage.getItem(AK);}catch{return false;}});
+  // 🔧 La caja está abierta solo si la apertura guardada NO tiene ya su cierre (antes, después de cerrar a las 14h y volver
+  // a entrar, el sistema seguía usando la apertura de la mañana: no dejaba hacer otro cierre y salía todo como faltante)
+  const [cajaOk,setCajaOk]=useState(()=>{try{const a=JSON.parse(localStorage.getItem(AK)||"null");if(!a)return false;if(a.id&&localStorage.getItem("ll_ap_cerrada_"+a.id)){localStorage.removeItem(AK);return false;}return true;}catch{return false;}});
   const [cierreOk,setCierreOk]=useState(()=>{try{return !!localStorage.getItem(CK);}catch{return false;}});
   const [esperandoApertura,setEsperandoApertura]=useState(false);
   const VK="ll_vista_"+sesion.id+"_"+sesId; // 🔑 recuerda qué pantalla eligió (Facturación/Producción/Tareas) en esta sesión
@@ -11702,6 +11738,15 @@ const { data: gastos, setData: setGastos, upsert: upsertGasto } = useCollection(
 const { data: depositos, setData: setDepositos, upsert: upsertDeposito } = useCollection("depositos", "ll_depositos", []);
 const { data: salidasCaja, setData: setSalidasCaja, upsert: upsertSalida } = useCollection("salidasCaja", "ll_salidas_caja", []);
 const { data: cajas, upsert: upsertCaja, nube } = useCollection("cajas", "ll_cajas", []);
+  // 🔧 Si la apertura guardada en este equipo ya tiene su cierre en la nube (hecho aquí o en otro equipo), la caja está CERRADA
+  useEffect(()=>{
+    if(!cajaOk||esperandoApertura)return;
+    let a=null;try{a=JSON.parse(localStorage.getItem(AK)||"null");}catch{}
+    if(a?.id&&(cajas||[]).some(c=>c.tipo==="cierre"&&!c.anulado&&c.aperturaId===a.id)){
+      try{localStorage.removeItem(AK);localStorage.setItem("ll_ap_cerrada_"+a.id,"1");}catch{}
+      setCajaOk(false);setEsperandoApertura(true);
+    }
+  },[cajas,cajaOk,esperandoApertura]);
 const { data: cupones, setData: setCupones, upsert: upsertCupon } = useCollection("cupones", "ll_cupones", []);
 const { data: cuponNuevoConfig, setData: setCuponNuevoConfig, upsert: upsertCuponNuevoConfig } = useCollection("cuponNuevoConfig", "ll_cupon_nuevo_config", CUPON_NUEVO_CONFIG_DEFAULT);
 const { data: promos, setData: setPromos, upsert: upsertPromo } = useCollection("promos", "ll_promos", []);
@@ -11813,6 +11858,7 @@ const [showNotifsAdmin,setShowNotifsAdmin]=useState(false);
     });
   };
   const handleCierreListo=()=>{
+    try{const a=JSON.parse(localStorage.getItem(AK)||"null");if(a?.id&&localStorage.getItem("ll_ap_cerrada_"+a.id))localStorage.removeItem(AK);}catch{}
     setCierreOk(true);
     setCajaOk(false);
     setEsperandoApertura(true);
@@ -12128,6 +12174,19 @@ function ResumenDia({ventas,empleadas,salidasCaja,cajas=[],bloquear=false,esAdmi
     upsertCaja({...c,sobranteRegularizado:{por:sesion?.nombre||"Administración",fecha:new Date().toISOString(),nota:nota.trim(),monto:sobranteDe(c)}});
   };
   const conSobrante=estCierres.cierres.filter(c=>sobranteDe(c)>0.004);
+  // ⚖️ Justificar faltante (solo administradora): no se descuenta a la colaboradora (el faltante igual se resta de las ventas)
+  const justificarFaltante=c=>{
+    if(!esAdmin||!upsertCaja)return;
+    const nota=window.prompt(`Justificar faltante de $${Math.abs(c.dEf||0).toFixed(2)} de ${c.emp}.\nNo se le descontará a fin de mes.\n\nEscribe la justificación:`);
+    if(nota==null)return;
+    if(!nota.trim()){alert("Escribe la justificación");return;}
+    upsertCaja({...c,faltanteJustificadoAdmin:{por:sesion?.nombre||"Administración",fecha:new Date().toISOString(),nota:nota.trim()}});
+  };
+  const quitarJustifFaltante=c=>{
+    if(!esAdmin||!upsertCaja)return;
+    if(!window.confirm(`¿Quitar la justificación del faltante de ${c.emp}? Volverá a descontarse a fin de mes.`))return;
+    upsertCaja({...c,faltanteJustificadoAdmin:null,revision:c.revision?{...c.revision,faltanteJustificado:false}:c.revision});
+  };
   // 🧾 Cierre tardío: para una colaboradora que cobró y NO hizo cierre ese día, la administradora registra el efectivo contado
   const registrarCierreTardio=o=>{
     if(!esAdmin||!upsertCaja)return;
@@ -12310,8 +12369,13 @@ function ResumenDia({ventas,empleadas,salidasCaja,cajas=[],bloquear=false,esAdmi
         <Card title="⚠️ Faltantes de caja del día">
           {estCierres.cierres.filter(c=>(c.dEf||0)<-0.004).map(c=>(
             <div key={c.id} style={{display:"flex",justifyContent:"space-between",padding:"5px 0",borderBottom:"1px solid #f0f4f8",fontSize:13}}>
-              <div>{c.emp} <span style={{fontSize:11,color:"#888"}}>{c.desdeApertura?`(turno ${new Date(c.desdeApertura).toLocaleTimeString("es-EC",{hour:"2-digit",minute:"2-digit"})}–${new Date(c.fecha).toLocaleTimeString("es-EC",{hour:"2-digit",minute:"2-digit"})})`:""}</span> <span style={{fontSize:11,fontWeight:700,color:!c.revision?"#e65100":c.revision.faltanteJustificado?"#2e7d32":"#c62828"}}>{!c.revision?"· pendiente de Dayana":c.revision.faltanteJustificado?"· justificado, no se descuenta":"· enviado a descuento"}</span></div>
-              <strong style={{color:"#e65100"}}>-${Math.abs(c.dEf||0).toFixed(2)}</strong>
+              <div>{c.emp} <span style={{fontSize:11,color:"#888"}}>{c.desdeApertura?`(turno ${new Date(c.desdeApertura).toLocaleTimeString("es-EC",{hour:"2-digit",minute:"2-digit"})}–${new Date(c.fecha).toLocaleTimeString("es-EC",{hour:"2-digit",minute:"2-digit"})})`:""}</span> <span style={{fontSize:11,fontWeight:700,color:(c.faltanteJustificadoAdmin||c.revision?.faltanteJustificado)?"#2e7d32":"#c62828"}}>{(c.faltanteJustificadoAdmin||c.revision?.faltanteJustificado)?`· justificado, no se descuenta${c.faltanteJustificadoAdmin?.nota?`: ${c.faltanteJustificadoAdmin.nota}`:""}`:"· se descuenta a fin de mes"}</span>{!c.revision&&<span style={{fontSize:11,color:"#e65100"}}> · cierre sin aceptar</span>}</div>
+              <div style={{display:"flex",gap:8,alignItems:"center"}}>
+                <strong style={{color:"#e65100"}}>-${Math.abs(c.dEf||0).toFixed(2)}</strong>
+                {esAdmin&&upsertCaja&&((c.faltanteJustificadoAdmin||c.revision?.faltanteJustificado)
+                  ?<button style={{...S.btnS,fontSize:10,padding:"4px 8px"}} onClick={()=>quitarJustifFaltante(c)}>Quitar justificación</button>
+                  :<button style={{...S.btnS,fontSize:11,padding:"5px 10px",background:"#2e7d32",color:"#fff"}} onClick={()=>justificarFaltante(c)}>✅ Justificar</button>)}
+              </div>
             </div>
           ))}
         </Card>
