@@ -254,6 +254,18 @@ async function firebaseBackend(cfg) {
         return { id: String(x.id ?? x._id), nombre, hash: String(x.pinHash).toLowerCase(), salt: String(x.salt || '') };
       }).filter(Boolean);
     },
+    async diagnostico() {
+      const R = [], t = async (n, fn) => { try { await conLimite(fn(), 20000); R.push([n, true, '']) } catch (e) { R.push([n, false, (e.code || '') + ' ' + (e.message || e)]) } };
+      const au = U.getAuth(app);
+      R.push(['Sesión Firebase', !!au.currentUser, au.currentUser ? 'anónima ' + au.currentUser.uid.slice(0, 6) : 'sin sesión']);
+      await t('Leer pedidos (ventas)', () => F.getDocs(F.query(F.collection(db, CONFIG.ventas), F.limit(1))));
+      await t('Leer códigos (pins)', () => F.getDocs(F.query(F.collection(db, CONFIG.pins), F.limit(1))));
+      await t('Guardar recepción (Firestore zapatos)', () => F.setDoc(F.doc(col, '_prueba'), { t: Date.now() }));
+      const b = new Blob([new Uint8Array([255, 216, 255, 217])], { type: 'image/jpeg' });
+      await t('Subir foto (Storage tareas/)', () => S.uploadBytes(S.ref(st, 'tareas/zapatos_prueba.jpg'), b, meta));
+      await t('Subir foto (Storage zapatos/)', () => S.uploadBytes(S.ref(st, 'zapatos/prueba.jpg'), b, meta));
+      return R;
+    },
     ventasActivas: async () => {
       const desde = new Date(Date.now() - CONFIG.diasPedidos * 864e5).toISOString();
       return (await F.getDocs(F.query(F.collection(db, CONFIG.ventas), F.where('fecha', '>=', desde)))).docs.map(d => ({ _id: d.id, ...d.data() }));
@@ -420,7 +432,7 @@ function homeHTML() {
   counts.auth = vis.filter(r => pendientes(r)).length;
   counts.porRecibir = porRecibir().length;
   const TABS = [['porRecibir', '📥 Por recibir'], ...Object.entries(ESTADOS), ['auth', '⏳ Por autorizar']];
-  return `<header class="top"><div class="brand">Lava<span>&</span>Listo<small>Zapatos</small></div><button class="icon" data-act="refresh" title="Actualizar">↻</button></header>
+  return `<header class="top"><div class="brand">Lava<span>&</span>Listo<small>Zapatos</small></div><button class="icon" data-act="diag" title="Revisar conexión">🩺</button><button class="icon" data-act="refresh" title="Actualizar">↻</button></header>
   <main>
     ${DEMO ? '<div class="demo"><b>Modo demo:</b> las fotos se guardan solo en este celular. Conecta Firebase en CONFIG para usarlo en el local.</div>' : ''}
     ${!DEMO && !ventasOK ? '<div class="demo">No se pudieron leer los pedidos del sistema. Toca ↻ para reintentar.</div>' : ''}
@@ -766,6 +778,12 @@ document.addEventListener('click', async ev => {
   if (a === 'draftgo') { const b = ls.get('lyl-draft', null); if (!b) return; b.pares.forEach(p => { p.f = p.f || {}; p.novFotos = p.novFotos || []; p.nov = p.nov || []; p.d = p.d || {} }); draft = b; view = 'new'; render(); scrollTo(0, 0); return }
   if (a === 'draftdel') { borrarBorrador(); render(); return }
   if (a === 'tab') { tab = v; q = ''; render(); return }
+  if (a === 'diag') {
+    if (!api.diagnostico) return toast('En modo demo no hay nada que revisar');
+    busy('Revisando conexión…'); const R = await api.diagnostico(); busy();
+    viewer(`<div class="card" style="max-width:420px;width:100%"><h3>🩺 Revisión de conexión</h3>${R.map(([n, okk, d]) => `<div style="padding:8px 0;border-bottom:1px solid var(--line)"><b>${okk ? '✅' : '❌'} ${esc(n)}</b>${d ? `<div class="small" style="word-break:break-all">${esc(d)}</div>` : ''}</div>`).join('')}<p class="meta">Toma una captura de esta pantalla y envíasela a Claude.</p><button class="btn" style="width:100%" data-act="closeov">Cerrar</button></div>`);
+    return;
+  }
   if (a === 'refresh') { busy('Actualizando…'); await cargar(); busy(); render(); return }
   if (a === 'recibir') {
     const vv = ventas.find(x => x.folio === id); if (!vv) return;
@@ -847,4 +865,3 @@ document.addEventListener('change', ev => {
 </script>
 </body>
 </html>
-  
