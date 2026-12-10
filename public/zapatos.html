@@ -215,7 +215,7 @@ async function compress(file) {
     c.width = c.height = 0;
     return b;
   };
-  try { return { full: await out(1280, 0.72), thumb: await out(320, 0.6) } }
+  try { return { full: await out(1100, 0.7), thumb: await out(220, 0.55) } }
   finally { try { src.close && src.close() } catch { } if (tmpUrl) URL.revokeObjectURL(tmpUrl); src = null }
 }
 
@@ -231,18 +231,22 @@ async function firebaseBackend(cfg) {
   await U.signInAnonymously(U.getAuth(app));
   const col = F.collection(db, CONFIG.coleccion);
   const meta = { contentType: 'image/jpeg', cacheControl: 'public,max-age=31536000' };
+  const toData = b => new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(b) });
   return {
     newId: () => F.doc(col).id,
+    // Las fotos se guardan en Firestore (colección "zapatosFotos"), no en Storage:
+    // la miniatura va dentro de la recepción (se ve al instante) y la foto grande en su propio documento.
     async upload(id, par, slot, full, thumb) {
-      // Se guarda en la carpeta "tareas" de Storage, que Lavalyisto ya tiene permitida (no hace falta tocar reglas)
-      const p = `tareas/zapatos_${id}_${par}_${slot}_${rid()}`;
-      const [a, b] = await Promise.all([S.uploadBytes(S.ref(st, p + '.jpg'), full, meta), S.uploadBytes(S.ref(st, p + '_t.jpg'), thumb, meta)]);
-      const [url, t] = await Promise.all([S.getDownloadURL(a.ref), S.getDownloadURL(b.ref)]);
-      return { url, thumb: t };
+      const fid = `${id}_${par}_${slot}_${rid()}`;
+      const [data, t] = await Promise.all([toData(full), toData(thumb)]);
+      if (data.length > 950000) throw Object.assign(new Error('foto demasiado grande'), { code: 'too-big' });
+      await F.setDoc(F.doc(db, 'zapatosFotos', fid), { data, recId: id, t: Date.now() });
+      return { url: 'fs:' + fid, thumb: t };
     },
+    async foto(fid) { const d = await F.getDoc(F.doc(db, 'zapatosFotos', fid)); return d.exists() ? d.data().data : '' },
     save: rec => F.setDoc(F.doc(col, rec.id), rec),
     update: (id, data) => F.updateDoc(F.doc(col, id), data),
-    recent: async () => (await F.getDocs(F.query(col, F.orderBy('fecha', 'desc'), F.limit(100)))).docs.map(d => d.data()),
+    recent: async () => (await F.getDocs(F.query(col, F.orderBy('fecha', 'desc'), F.limit(100)))).docs.map(d => d.data()).filter(r => r && Array.isArray(r.pares)),
     colaboradoras: async () => {
       const [p, u] = await Promise.all([F.getDocs(F.collection(db, CONFIG.pins)), F.getDocs(F.collection(db, CONFIG.usuarios)).catch(() => null)]);
       const users = new Map();
@@ -262,8 +266,7 @@ async function firebaseBackend(cfg) {
       await t('Leer códigos (pins)', () => F.getDocs(F.query(F.collection(db, CONFIG.pins), F.limit(1))));
       await t('Guardar recepción (Firestore zapatos)', () => F.setDoc(F.doc(col, '_prueba'), { t: Date.now() }));
       const b = new Blob([new Uint8Array([255, 216, 255, 217])], { type: 'image/jpeg' });
-      await t('Subir foto (Storage tareas/)', () => S.uploadBytes(S.ref(st, 'tareas/zapatos_prueba.jpg'), b, meta));
-      await t('Subir foto (Storage zapatos/)', () => S.uploadBytes(S.ref(st, 'zapatos/prueba.jpg'), b, meta));
+      await t('Guardar fotos (Firestore zapatosFotos)', () => F.setDoc(F.doc(db, 'zapatosFotos', '_prueba'), { data: 'data:image/jpeg;base64,/9j/', t: Date.now() }));
       return R;
     },
     ventasActivas: async () => {
@@ -321,7 +324,7 @@ function _sig() { while (_activas < 2 && _cola.length) { const { fn, res, rej } 
 const conLimite = (p, ms) => Promise.race([p, new Promise((_, r) => setTimeout(() => r(Object.assign(new Error('tardó demasiado'), { code: 'timeout' })), ms))]);
 function motivoError(e) {
   const c = String(e && (e.code || e.message) || e);
-  if (/unauthorized|permission/i.test(c)) return 'falta el permiso en Firebase Storage (reglas). Toca ↻ cuando esté listo.';
+  if (/unauthorized|permission/i.test(c)) return 'Firebase no da permiso para guardar (reglas de Firestore). Avísale a Claude.';
   if (/timeout|retry-limit|network|tardó/i.test(c)) return 'la conexión está lenta. Toca ↻ para reintentar.';
   if (/quota/i.test(c)) return 'se superó la cuota de Firebase Storage.';
   return c + '. Toca ↻ para reintentar.';
@@ -417,7 +420,10 @@ async function cargar() {
   if (b.status === 'fulfilled') { ventas = b.value.filter(d => !fin.has(String(d.estado || '').trim().toLowerCase()) && !d.anulada && !d.eliminada).map(mapVenta).filter(v => v.pares > 0).sort((x, y) => String(x.entrega).localeCompare(String(y.entrega))); ventasOK = true }
   else { console.error(b.reason); ventasOK = false }
   if (a.status === 'rejected' || b.status === 'rejected') toast('Sin conexión con el sistema: se muestra lo guardado');
-  else if (!DEMO) ls.set('lyl-snap', { cache, ventas, t: Date.now() }); // copia para abrir al instante la próxima vez
+  else if (!DEMO) { // copia para abrir al instante la próxima vez (sin fotos, para que quepa en el celular)
+    const sinFotos = JSON.parse(JSON.stringify(cache.slice(0, 60), (k, v) => typeof v === 'string' && v.startsWith('data:') ? '' : v));
+    ls.set('lyl-snap', { cache: sinFotos, ventas, t: Date.now() });
+  }
 }
 const folioDe = s => { s = String(s || '').trim().toUpperCase(); return /^LL-/.test(s) || !/^[A-Z0-9]{6,}$/.test(s) ? s : 'LL-' + s };
 const ventaDe = r => r.ventaId ? ventas.find(v => v.folio === r.ventaId) : null;
@@ -561,7 +567,7 @@ function parDetailHTML(r, p, i) {
     ${rev ? `<button class="btn alt addx" data-act="addx" data-id="${pid}">+ Agregar servicio adicional</button>` : (p.extras.length ? '' : '<p class="meta" style="margin:0">Ninguno</p>')}` : ''}
   </div>`;
 }
-function xMsg(r, x) { return CONFIG.mensajeAutorizacion(r.cliente, r.orden, x.tipo, x.precio, x.nota, x.foto?.url) }
+function xMsg(r, x) { return CONFIG.mensajeAutorizacion(r.cliente, r.orden, x.tipo, x.precio, x.nota, /^https?:/.test(x.foto?.url || '') ? x.foto.url : '') }
 function sendHTML(r, p, x) {
   const w = waLink(r.telefono, xMsg(r, x));
   const ready = x.tipo && ok(x.foto) && w;
@@ -681,8 +687,15 @@ function fotosDe(r) {
   });
   return L;
 }
-const fullCache = new Set();
-function precarga(p) { const u = p.localFull || p.url; if (u && !fullCache.has(u)) { const i = new Image(); i.src = u; fullCache.add(u) } }
+const fullCache = new Set(), fotosFS = new Map();
+async function fullSrc(p) {
+  if (p.localFull) return p.localFull;
+  const u = p.url || '';
+  if (!u.startsWith('fs:')) return u || p.thumb;
+  if (!fotosFS.has(u)) fotosFS.set(u, api.foto(u.slice(3)).catch(() => ''));
+  return (await fotosFS.get(u)) || p.thumb;
+}
+function precarga(p) { fullSrc(p).then(u => { if (u && !fullCache.has(u)) { const i = new Image(); i.src = u; fullCache.add(u) } }) }
 function galeria(r, idx = 0) {
   const L = fotosDe(r); if (!L.length) return toast('Esta orden no tiene fotos');
   const o = viewer(`<div class="gcap"></div><div class="gimg"><img alt=""></div><div class="gnav"><button data-g="-1">‹</button><span class="gnum"></span><button data-g="1">›</button></div><div class="gthumbs">${L.map((x, i) => `<img data-gi="${i}" loading="lazy" src="${x.p.local || x.p.thumb || x.p.url}">`).join('')}</div>`);
@@ -691,8 +704,7 @@ function galeria(r, idx = 0) {
   const show = i => {
     idx = (i + L.length) % L.length; const x = L[idx];
     img.src = x.p.local || x.p.thumb || x.p.url;                       // al instante
-    const full = x.p.localFull || x.p.url;
-    if (full && full !== img.src) { const f = new Image(); f.onload = () => { if (L[idx] === x) img.src = full }; f.src = full }
+    fullSrc(x.p).then(full => { if (full && full !== img.src) { const f = new Image(); f.onload = () => { if (L[idx] === x) img.src = full }; f.src = full } });
     o.querySelector('.gcap').textContent = `${r.orden} · ${r.cliente}\n${x.lab}${x.p.por ? ` · 📷 ${x.p.por}` : ''}`;
     o.querySelector('.gnum').textContent = `${idx + 1} / ${L.length}`;
     o.querySelectorAll('.gthumbs img').forEach((t, j) => t.classList.toggle('on', j === idx));
@@ -810,12 +822,13 @@ document.addEventListener('click', async ev => {
   if (a === 'xshare') { const [, x] = findX(id, el.dataset.x); try { await navigator.share({ files: [x.foto._file], text: xMsg(cur, x).replace(/\n\n📷 Foto: .*$/, '') }); marcarEnviado(x) } catch (e) { if (e.name !== 'AbortError') toast('No se pudo compartir') } return }
   if (a === 'xres') { const [, x] = findX(id, el.dataset.x); x.estado = v; x.t_resp = Date.now(); x.por_resp = cur._quien; save(); keepScroll(); toast(v === 'autorizado' ? 'Autorizado ✓ — agrégalo al cobro' : v === 'hecho' ? 'Servicio realizado ✓' : 'Registrado'); return }
   if (a === 'estado') { setEstado(v); return }
-  if (a === 'view') { const t = tiles[id], p = t.holder[t.key]; if (view === 'detail') { const i = fotosDe(cur).findIndex(x => x.p === p); galeria(cur, Math.max(i, 0)) } else viewer(`<img src="${p.localFull || p.url}"><div class="cap">${esc(t.label)}</div>`); return }
+  if (a === 'view') { const t = tiles[id], p = t.holder[t.key]; if (view === 'detail') { const i = fotosDe(cur).findIndex(x => x.p === p); galeria(cur, Math.max(i, 0)) } else viewer(`<img src="${p.localFull || p.thumb || p.url}"><div class="cap">${esc(t.label)}</div>`); return }
   if (a === 'gal') { const r = cache.find(x => x.id === id); if (r) galeria(r, Number(el.dataset.i) || 0); return }
   if (a === 'galcur') { galeria(cur, 0); return }
   if (a === 'cmp') {
     const p = cur.pares.find(p => p.id === id);
-    const o = viewer(`<div class="cmp"><img src="${p.d.zapato.localFull || p.d.zapato.url}"><img class="bef" src="${fotoAntes(p).localFull || fotoAntes(p).url}" style="clip-path:inset(0 50% 0 0)"><span class="tag" style="left:8px">ANTES</span><span class="tag" style="right:8px">DESPUÉS</span><div class="line" style="left:50%"></div></div><input type="range" min="0" max="100" value="50">`);
+    const o = viewer(`<div class="cmp"><img class="aft" src="${p.d.zapato.local || p.d.zapato.thumb}"><img class="bef" src="${fotoAntes(p).local || fotoAntes(p).thumb}" style="clip-path:inset(0 50% 0 0)"><span class="tag" style="left:8px">ANTES</span><span class="tag" style="right:8px">DESPUÉS</span><div class="line" style="left:50%"></div></div><input type="range" min="0" max="100" value="50">`);
+    fullSrc(p.d.zapato).then(u => { if (u) o.querySelector('.aft').src = u }); fullSrc(fotoAntes(p)).then(u => { if (u) o.querySelector('.bef').src = u });
     o.querySelector('input').addEventListener('input', e => { const x = e.target.value; o.querySelector('.bef').style.clipPath = `inset(0 ${100 - x}% 0 0)`; o.querySelector('.line').style.left = x + '%' });
     return;
   }
