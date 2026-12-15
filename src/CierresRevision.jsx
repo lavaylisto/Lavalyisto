@@ -11,7 +11,9 @@ const fmtDia = (dia) => { try { return new Date(dia + "T12:00:00").toLocaleDateS
 const norm = (s) => String(s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().trim();
 
 // Diferencia final de un cierre: la que confirmó Dayana al revisar, o la del cierre si aún no se revisa
-export const difFinalCierre = (c) => (c?.dEf ?? 0);
+// ⚖️ Si la ADMINISTRADORA regularizó el cierre (c.regularizacion.valor), manda ese valor: 0 = cerró bien.
+export const difFinalCierre = (c) => (c?.regularizacion && c.regularizacion.valor != null ? Number(c.regularizacion.valor) || 0 : (c?.dEf ?? 0));
+export const estaRegularizado = (c) => !!(c?.regularizacion && c.regularizacion.valor != null);
 export const esCierreNuevo = (c) => c && c.tipo === "cierre" && c.soloEfectivo && !c.anulado;
 
 // 🔁 Cada apertura→cierre es un turno distinto: si una colaboradora abre y cierra caja dos veces en el día,
@@ -29,7 +31,8 @@ export const faltanteADescontar = (c) => (faltanteJustificado(c) ? 0 : faltanteD
 // 📈 Sobrante que justificó la administradora: queda en CERO y el cierre vale lo correcto (contado − sobrante)
 export const sobranteJustificado = (c) => !!c?.sobranteRegularizado;
 export const sobranteEfectivo = (c) => (sobranteJustificado(c) ? 0 : sobranteDe(c));
-export const contadoEfectivo = (c) => (Number(c?.efN) || 0) - (sobranteJustificado(c) ? sobranteDe(c) : 0);
+// Lo que vale el cierre: contado real, corregido por la regularización de la administradora
+export const contadoEfectivo = (c) => (Number(c?.efN) || 0) - (Number(c?.dEf) || 0) + difFinalCierre(c) - (sobranteJustificado(c) ? sobranteDe(c) : 0);
 
 // 📊 Estado de los cierres de un día: el resumen de ventas solo se abre cuando TODOS están revisados por Dayana
 export const estadoCierresDia = (cajas = [], dia) => {
@@ -79,7 +82,7 @@ export function ResumenCierre({ c }) {
       <div style={{ borderTop: "1px dashed #d0dce8", marginTop: 6, paddingTop: 6 }}>
         <div style={fila}><span>Efectivo esperado (ventas − salidas)</span><strong>{$(c.espEf)}</strong></div>
         <div style={fila}><span>Efectivo contado por {c.emp?.split(" ")[0] || "colaboradora"}</span><strong>{$(c.efN)}</strong></div>
-        <div style={fila}><span>Diferencia en el cierre</span><Diferencia d={c.dEf || 0} /></div>
+        <div style={fila}><span>Diferencia en el cierre</span><Diferencia d={difFinalCierre(c)} /></div>
       </div>
       <div style={{ background: "#e8f5fd", borderRadius: 8, padding: "8px 10px", marginTop: 8, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
         <strong style={{ color: C.azul }}>🏦 Valor a depositar</strong>
@@ -101,7 +104,7 @@ export function RevisionCierres({ cajas = [], upsertCaja, sesion, puedeAceptar =
   // Recién al día siguiente: solo cierres de días ANTERIORES a hoy
   const pendientes = cierres.filter((c) => !c.revision && c.dia < hoy).sort((a, b) => a.dia.localeCompare(b.dia) || (a.fecha || "").localeCompare(b.fecha || ""));
   const deHoy = cierres.filter((c) => !c.revision && c.dia === hoy).length;
-  const aceptados = cierres.filter((c) => c.revision).sort((a, b) => (b.revision.fecha || "").localeCompare(a.revision.fecha || "")).slice(0, 15);
+  const aceptados = (cajas || []).filter((c) => c && c.tipo === "cierre" && c.soloEfectivo && c.revision).sort((a, b) => (b.revision.fecha || "").localeCompare(a.revision.fecha || "")).slice(0, 15);
 
   const resolver = (c, estado) => {
     if (!puedeAceptar) return;
@@ -109,6 +112,7 @@ export function RevisionCierres({ cajas = [], upsertCaja, sesion, puedeAceptar =
     const justificado = false; // ⚖️ los faltantes/sobrantes los justifica SOLO la administradora (en el Resumen del día)
     if (estado === "rechazado" && !motivo) { alert("Escribe el motivo del rechazo"); return; }
     const msg = `¿${estado === "aceptado" ? "Aceptar" : "Rechazar"} el cierre de ${c.emp} del ${fmtDia(c.dia)}?`
+      + (estado === "rechazado" ? `\n\n🔁 El cierre se ANULA y ${c.emp?.split(" ")[0] || "la colaboradora"} deberá volver a hacerlo (contar de nuevo el efectivo de ese turno) apenas entre al sistema.` : "")
       + (faltanteDe(c) > 0.004 && estado === "aceptado" ? `\n\n⚠️ Faltante de ${$(faltanteDe(c))}: se descuenta a fin de mes, salvo que la administradora lo justifique.` : "")
       + (motivo ? "\n\nMotivo: " + motivo : "");
     if (!window.confirm(msg)) return;
@@ -116,6 +120,8 @@ export function RevisionCierres({ cajas = [], upsertCaja, sesion, puedeAceptar =
       ...c,
       revision: { estado, por: sesion?.nombre || "", porId: sesion?.id ?? null, fecha: new Date().toISOString(), motivo, difFinal: c.dEf ?? 0, faltanteJustificado: justificado, justificacion: justificado ? motivo : "" },
       estadoRevision: estado,
+      // 🔁 Rechazado = se anula y la colaboradora debe REHACER el cierre de ese turno
+      ...(estado === "rechazado" ? { anulado: true, rehacer: true, anuladoPor: sesion?.nombre || "", anuladoEn: new Date().toISOString() } : {}),
     };
     if (upsertCaja) upsertCaja(act);
     setAbierto(null);
@@ -135,14 +141,14 @@ export function RevisionCierres({ cajas = [], upsertCaja, sesion, puedeAceptar =
       {pendientes.map((c) => {
         const abiertoEste = abierto === c.id;
         return (
-          <div key={c.id} style={{ ...card, borderLeft: "4px solid " + ((c.dEf || 0) < 0 ? C.rojo : (c.dEf || 0) > 0 ? C.azulC : C.verde) }}>
+          <div key={c.id} style={{ ...card, borderLeft: "4px solid " + (difFinalCierre(c) < -0.004 ? C.rojo : difFinalCierre(c) > 0.004 ? C.azulC : C.verde) }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", cursor: "pointer" }} onClick={() => setAbierto(abiertoEste ? null : c.id)}>
               <div>
                 <div style={{ fontWeight: 800, color: C.azul, fontSize: 14 }}>{c.emp}</div>
                 <div style={{ fontSize: 12, color: C.gris }}><span style={{ textTransform: "capitalize" }}>{fmtDia(c.dia)}</span> · {turnoTxt(c)}</div>
               </div>
               <div style={{ textAlign: "right" }}>
-                <Diferencia d={c.dEf || 0} />
+                <Diferencia d={difFinalCierre(c)} />
                 <div style={{ fontSize: 11, color: C.gris }}>{abiertoEste ? "▲ cerrar" : "▼ revisar"}</div>
               </div>
             </div>
@@ -172,11 +178,11 @@ export function RevisionCierres({ cajas = [], upsertCaja, sesion, puedeAceptar =
           <div style={{ display: "flex", justifyContent: "space-between" }}>
             <div>
               <div style={{ fontWeight: 700, color: C.azul, fontSize: 13 }}>{c.emp} · <span style={{ textTransform: "capitalize" }}>{fmtDia(c.dia)}</span> · {turnoTxt(c)}</div>
-              <div style={{ fontSize: 11, color: c.revision.estado === "rechazado" ? C.rojo : C.verde, fontWeight: 600 }}>{c.revision.estado === "rechazado" ? "✕ Rechazado" : "✅ Aceptado"} por {c.revision.por} · {new Date(c.revision.fecha).toLocaleString("es-EC")}</div>
+              <div style={{ fontSize: 11, color: c.revision.estado === "rechazado" ? C.rojo : C.verde, fontWeight: 600 }}>{c.revision.estado === "rechazado" ? (c.reemplazadoPor ? "✕ Rechazado · ya lo rehizo" : "✕ Rechazado · debe rehacerlo") : "✅ Aceptado"} por {c.revision.por} · {new Date(c.revision.fecha).toLocaleString("es-EC")}</div>
               {c.revision.motivo && <div style={{ fontSize: 11, color: "#555" }}>📝 {c.revision.motivo}</div>}
               {faltanteDe(c) > 0.004 && <div style={{ fontSize: 11, fontWeight: 700, color: faltanteJustificado(c) ? C.verde : C.rojo }}>{faltanteJustificado(c) ? "✅ Faltante justificado por la administradora — no se descuenta" : "💸 Faltante va a descuento (salvo que la administradora lo justifique)"}</div>}
             </div>
-            <div style={{ textAlign: "right" }}><Diferencia d={c.dEf || 0} /><div style={{ fontSize: 11, color: C.gris }}>Depositar {$(c.efN)}</div></div>
+            <div style={{ textAlign: "right" }}><Diferencia d={difFinalCierre(c)} /><div style={{ fontSize: 11, color: C.gris }}>Depositar {$(c.efN)}</div></div>
           </div>
         </div>
       ))}
