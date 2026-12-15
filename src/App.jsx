@@ -555,8 +555,12 @@ const semISO=d=>{const dt=new Date(d);dt.setHours(0,0,0,0);dt.setDate(dt.getDate
 const mesK=d=>{const dt=new Date(d);return dt.getFullYear()+"-"+String(dt.getMonth()+1).padStart(2,"0");};
 // 🔧 Normaliza nombres para comparar sin importar tildes, mayúsculas o espacios extra (usuario vs empleada)
 const normNombre=s=>(s||"").toString().normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/\s+/g," ").trim().toLowerCase();
-const saldo=v=>(v.total||0)-(v.abonos||[]).reduce((a,ab)=>a+(ab.monto||0),0);
+// 🧾 Lo que se envió a gasto como "se fue sin pagar" ya no se cobra (deja de salir como pendiente)
+const saldo=v=>(v.total||0)-(v.abonos||[]).reduce((a,ab)=>a+(ab.monto||0),0)-(Number(v.incobrable?.monto)||0);
 const pagada=v=>saldo(v)<=0;
+// 📸👟 Zapatos: lo que actualiza la app de fotos (zapatos.html) — etapa actual y "empaquetado" (revisado y armado)
+const ZAP_APP_LBL={recibido:"📥 Recibidos",proceso:"🫧 En lavado",revision:"🔎 En revisión",revisado:"📦 Empaquetados"};
+const zapEmpaquetadoPendiente=v=>!!v&&!v.anulada&&!!v.zapatosEmpaquetado&&!["listo","entregado","porRecibir"].includes(v.estado||"recibido");
 const getEst=v=>ESTADOS.find(e=>e.id===(v.estado||"recibido"))||ESTADOS.find(e=>e.id==="recibido");
 const sigEst=actual=>{const i=ESTADOS.findIndex(e=>e.id===actual);return i<ESTADOS.length-1?ESTADOS[i+1]:null;};
 
@@ -1122,6 +1126,9 @@ function NotificacionesPanel({ventas,setVentas,upsertVenta,addAbono,clientes,maq
   const pendientesConfirmar=ventas.filter(v=>!v.anulada&&tieneAlgoP(v));
   // 📢 Órdenes que ya pasaron a "Listo" (automático desde Producción) y todavía no se le avisó al cliente
   const listasSinAvisar=ventas.filter(v=>!v.anulada&&(v.estado||"recibido")==="listo"&&!v.checkMsgRetiro);
+  // 📦👟 Zapatos ya empaquetados (app de fotos o producción) — falta pasar a Listo y avisar al cliente
+  const zapEmpaquetados=ventas.filter(zapEmpaquetadoPendiente);
+  const [waEmpZap,setWaEmpZap]=useState(null);
   // 📅 Órdenes cuya fecha de entrega es HOY y todavía no se han entregado — para anticipar quién viene hoy a retirar
   const entreganHoy=ventas.filter(v=>!v.anulada&&(v.estado||"recibido")!=="entregado"&&fechaLocal(v.entrega)===fechaHoyLocal());
   // 📝 Órdenes activas que tienen algo escrito en Notas (instrucciones especiales, observaciones, etc.)
@@ -1233,7 +1240,7 @@ function NotificacionesPanel({ventas,setVentas,upsertVenta,addAbono,clientes,maq
           <button onClick={onClose} style={{background:"#f0f4f8",border:"none",borderRadius:8,padding:"6px 12px",cursor:"pointer",fontSize:13}}>✕ Cerrar</button>
         </div>
 
-        {pendientesConfirmar.length===0&&listasSinAvisar.length===0&&entreganHoy.length===0&&conNotas.length===0&&cumpleHoy.length===0&&maquinasVencidas.length===0&&!puedeFacturar&&(
+        {pendientesConfirmar.length===0&&zapEmpaquetados.length===0&&listasSinAvisar.length===0&&entreganHoy.length===0&&conNotas.length===0&&cumpleHoy.length===0&&maquinasVencidas.length===0&&!puedeFacturar&&(
           <div style={{textAlign:"center",padding:"40px 20px",color:"#aaa"}}><div style={{fontSize:44,marginBottom:8}}>🔔</div><div>Sin notificaciones pendientes</div></div>
         )}
 
@@ -1295,6 +1302,21 @@ function NotificacionesPanel({ventas,setVentas,upsertVenta,addAbono,clientes,maq
                 )}
               </div>
             ))}
+          </div>
+        )}
+
+        {zapEmpaquetados.length>0&&(
+          <div style={{marginBottom:20}}>
+            <div style={{fontSize:13,fontWeight:800,color:"#2e7d32",marginBottom:8}}>📦 Zapatos empaquetados — enviar Listo para retirar ({zapEmpaquetados.length})</div>
+            {zapEmpaquetados.map(v=>(
+              <div key={v.folio} style={{...S.vcard,borderLeft:"4px solid #2e7d32"}}>
+                <div style={{fontWeight:700,fontSize:14}}>{v.clienteNombre}</div>
+                <div style={{fontSize:11,color:"#888"}}>{v.folio} · empaquetado {new Date(v.zapatosEmpaquetado.fecha).toLocaleString("es-EC",{weekday:"short",hour:"2-digit",minute:"2-digit"})}{v.zapatosEmpaquetado.por?` por ${v.zapatosEmpaquetado.por}`:""}</div>
+                {v.prodGrupos&&<div style={{fontSize:11,color:"#e65100",fontWeight:700}}>⚠️ Esta orden también tiene ropa: confirma que todo esté listo</div>}
+                {!soloLectura&&<button style={{...S.btnP,marginTop:8,width:"100%",background:"linear-gradient(135deg,#2e7d32,#66bb6a)"}} onClick={()=>setWaEmpZap(v)}>🔔 Enviar Listo para retirar</button>}
+              </div>
+            ))}
+            {waEmpZap&&<WhatsAppObligatorio venta={waEmpZap} tipo="listo" onCancel={()=>setWaEmpZap(null)} onConfirm={info=>{const f=waEmpZap.folio;guardarVentaFn(setVentas,upsertVenta,f,vv=>({...vv,estado:"listo",fechaListo:vv.fechaListo||new Date().toISOString(),checkMsgRetiro:info.enviado,msgListo:info}));setWaEmpZap(null);}}/>}
           </div>
         )}
 
@@ -1860,6 +1882,8 @@ function OrdenCard({v,setVentas,addAbono,setTicket,upsertVenta,clientes,setClien
           {!v.anulada&&<button style={{background:"none",border:"none",color:"#4db6e4",fontSize:12,fontWeight:700,cursor:"pointer",padding:0}} onClick={()=>setShowEditCliente(true)}>✏️ Editar</button>}
         </div>
         {v.clienteTel&&<div style={{fontSize:12,color:"#888",marginTop:2}}>📱 {v.clienteTel}</div>}
+        {v.zapatosApp?.estado&&<div style={{display:"inline-block",background:"#ede7f6",color:"#5e35b1",borderRadius:20,padding:"2px 10px",fontSize:11,fontWeight:700,marginTop:4}}>👟 App zapatos: {ZAP_APP_LBL[v.zapatosApp.estado]||v.zapatosApp.estado}{v.zapatosApp.por?` · ${v.zapatosApp.por}`:""}</div>}
+        {zapEmpaquetadoPendiente(v)&&<button style={{...S.btnP,width:"100%",marginTop:8,background:"linear-gradient(135deg,#2e7d32,#66bb6a)"}} onClick={()=>{if(extrasPendientes(v)>0){alert("Hay extras sin respuesta del cliente. Marca si autorizó o no antes de pasar a Listo para retirar.");return;}setWaListo(true);}}>📦 Zapatos empaquetados → 🔔 Enviar Listo para retirar</button>}
         {v.clienteDireccion&&<div style={{fontSize:12,color:"#888",marginTop:2}}>📍 {v.clienteDireccion}</div>}
         <div style={{fontSize:13,color:"#555",margin:"6px 0"}}>{(v.items||[]).map((it,i)=><span key={i}>{it.label}{it.piezas>1?` x${it.piezas}`:""}{i<(v.items||[]).length-1?" · ":""}</span>)}</div>
         {v.notas&&<div style={{background:v.notaUrgente?"#ffebee":"#fffde7",border:v.notaUrgente?"1.5px solid #c62828":"none",borderRadius:8,padding:"6px 8px",fontSize:12,color:v.notaUrgente?"#b71c1c":"#5d4037",fontWeight:v.notaUrgente?700:400,marginBottom:6}}>📝 {v.notas}</div>}
@@ -1936,7 +1960,7 @@ function OrdenCard({v,setVentas,addAbono,setTicket,upsertVenta,clientes,setClien
         </div>
       )}
       {waRecepcion&&<WhatsAppObligatorio venta={waRecepcion} tipo="recibidoPrendas" onConfirm={info=>{guardarVentaFn(setVentas,upsertVenta,v.folio,x=>({...x,msgRecepcionPrendas:info}));setWaRecepcion(null);}} onCancel={()=>setWaRecepcion(null)}/>}
-      {waListo&&<WhatsAppObligatorio venta={v} tipo="listo" onConfirm={info=>{aplicarEstado("listo",{checkMsgRetiro:info.enviado,msgListo:info});setWaListo(false);}} onCancel={()=>setWaListo(false)}/>}
+      {waListo&&<WhatsAppObligatorio venta={v} tipo="listo" onConfirm={info=>{aplicarEstado("listo",{checkMsgRetiro:info.enviado,msgListo:info,fechaListo:v.fechaListo||new Date().toISOString()});setWaListo(false);}} onCancel={()=>setWaListo(false)}/>}
       {showEditCliente&&<EditarClienteModal v={v} clientes={clientes} onGuardar={guardarEdicionCliente} onCancelar={()=>setShowEditCliente(false)}/>}
     </div>
   );
@@ -2501,6 +2525,8 @@ function Produccion({ventas:ventasTodas,setVentas,upsertVenta,empleadas,pins,eve
     const ev={id:folio+"_"+etapa+"_"+(grupo||"x")+"_"+Date.now(),ventaFolio:folio,etapa,empleadaId:empleadaId||null,timestamp:new Date().toISOString(),observaciones:observaciones||null,grupo:grupo||null};
     setEventosProduccion(prev=>[...prev,ev]);
     if(upsertEvento)upsertEvento(ev);
+    // 📦 Terminó el empaquetado de zapatos → en el sistema sale "Enviar Listo para retirar"
+    if(etapa==="doblado_fin"&&grupo==="zapatos"&&setVentas)guardarVentaFn(setVentas,upsertVenta,folio,vv=>vv.zapatosEmpaquetado?vv:{...vv,zapatosEmpaquetado:{fecha:ev.timestamp,por:"Producción",origen:"produccion"}});
   };
   const cambiarEstadoVenta=(folio,estado)=>{
     setVentas(prev=>{
@@ -4421,7 +4447,7 @@ function PantallaEmpleada({cajas=[],ventas,setVentas,clientes,setClientes,emplea
   const [showNotifs,setShowNotifs]=useState(false);
   // 🧽 Restregados y servicios adicionales esperando respuesta del cliente — visible para todo el equipo hasta que se confirme
   const restregadosPendientes=ventas.filter(v=>!v.anulada&&(v.clasificacion?.restregadoEstado==="pendiente_confirmar"||(v.clasificacion?.serviciosAdicionales||[]).some(s=>s.estado==="pendiente_confirmar")));
-  const listasSinAvisarCount=ventas.filter(v=>!v.anulada&&(v.estado||"recibido")==="listo"&&!v.checkMsgRetiro).length;
+  const listasSinAvisarCount=ventas.filter(v=>!v.anulada&&(v.estado||"recibido")==="listo"&&!v.checkMsgRetiro).length+ventas.filter(zapEmpaquetadoPendiente).length;
   const entreganHoyCount=ventas.filter(v=>!v.anulada&&(v.estado||"recibido")!=="entregado"&&fechaLocal(v.entrega)===fechaHoyLocal()).length;
   const conNotasCount=ventas.filter(v=>!v.anulada&&(v.estado||"recibido")!=="entregado"&&v.notas&&v.notas.trim()).length;
   const cumpleHoyCount=(clientes||[]).filter(c=>diasParaCumple(c.nacimiento)===0).length;
@@ -7313,8 +7339,80 @@ function MaquinasAdmin({maquinas,setMaquinas,upsertMaquina,cargas,setCargas,upse
   </div>);
 }
 
-const CATS=["Insumos/Suministros","Servicios","Arriendo","Sueldos","Mantenimiento","Publicidad","Equipos","Pago de deuda","Otros"];
-function Gastos({compras,setCompras,upsertCompra,empleadas,rolesPago,gastosFijosConfig,setGastosFijosConfig,upsertGastosFijosConfig,gastos,setGastos,sesion,upsertGasto,salidasCaja,activosFijos,setActivosFijos,upsertActivoFijo,inventario,setInventario,upsertInventario,kardexInsumos,setKardexInsumos,upsertKardexInsumo}){
+const CATS=["Insumos/Suministros","Servicios","Arriendo","Sueldos","Mantenimiento","Publicidad","Equipos","Pago de deuda","Órdenes sin pagar","Reembolso a cliente","Otros"];
+// 🧾↩️ SOLO ADMINISTRADOR: enviar a gasto (1) una orden que se fue SIN PAGAR y (2) un REEMBOLSO al cliente
+function PerdidasReembolsos({ventas=[],setVentas,upsertVenta,setGastos,upsertGasto,sesion}){
+  const [modo,setModo]=useState(null); // "sinPagar" | "reembolso"
+  const [q,setQ]=useState("");const [sel,setSel]=useState(null);
+  const [monto,setMonto]=useState("");const [metodo,setMetodo]=useState("Transferencia Pichincha");
+  const [fecha,setFecha]=useState(fechaHoyLocal());const [motivo,setMotivo]=useState("");
+  const r2=n=>Math.round((Number(n)+Number.EPSILON)*100)/100;
+  const qn=q.trim().toLowerCase();
+  const candidatas=(ventas||[]).filter(v=>!v.anulada&&(modo!=="sinPagar"||saldo(v)>0.004)&&(!qn||(v.folio||"").toLowerCase().includes(qn)||(v.clienteNombre||"").toLowerCase().includes(qn)))
+    .sort((a,b)=>(b.fecha||"").localeCompare(a.fecha||"")).slice(0,12);
+  const reiniciar=()=>{setModo(null);setQ("");setSel(null);setMonto("");setMotivo("");setFecha(fechaHoyLocal());setMetodo("Transferencia Pichincha");};
+  const elegir=v=>{setSel(v);setMonto(modo==="sinPagar"?saldo(v).toFixed(2):"");};
+  const guardar=()=>{
+    if(!sel){alert("Elige la orden");return;}
+    const m=r2(parseFloat(String(monto).replace(",","."))||0);
+    if(m<=0){alert("Escribe el monto");return;}
+    if(modo==="sinPagar"&&m>saldo(sel)+0.004){alert(`La orden solo debe $${saldo(sel).toFixed(2)}`);return;}
+    if(modo==="reembolso"){const pag=r2((sel.abonos||[]).reduce((a,ab)=>a+(ab.monto||0),0)-(sel.reembolsos||[]).reduce((a,x)=>a+(x.monto||0),0));if(m>pag+0.004&&!window.confirm(`El cliente pagó $${pag.toFixed(2)} (menos reembolsos anteriores) y vas a reembolsar $${m.toFixed(2)}. ¿Continuar?`))return;}
+    if(!motivo.trim()){alert("Escribe el motivo");return;}
+    const txt=modo==="sinPagar"
+      ?`¿Enviar a gasto $${m.toFixed(2)} de la orden ${sel.folio} (${sel.clienteNombre||"cliente"}) que se fue sin pagar?\nLa orden dejará de salir como pendiente de cobro.`
+      :`¿Registrar reembolso de $${m.toFixed(2)} a ${sel.clienteNombre||"el cliente"} (orden ${sel.folio}) por ${metodo}?`;
+    if(!window.confirm(txt))return;
+    const ahora=new Date().toISOString();
+    const gid=Date.now();
+    const g={id:gid,descripcion:modo==="sinPagar"?`Orden sin pagar ${sel.folio} · ${sel.clienteNombre||""}`:`Reembolso a cliente · ${sel.clienteNombre||""} (${sel.folio})`,
+      categoria:modo==="sinPagar"?"Órdenes sin pagar":"Reembolso a cliente",proveedor:sel.clienteNombre||"",numeroFactura:sel.folio||"",monto:m,fecha,
+      metodoPago:modo==="sinPagar"?"No cobrado":metodo,fechaPago:fecha,estadoPago:"pagado",notas:motivo.trim(),registradoPor:sesion?.nombre||"Administración",
+      folioVenta:sel.folio,tipoAjusteVenta:modo,
+      ...(modo==="sinPagar"?{noSaleDeCaja:true}:{})};
+    setGastos(prev=>[g,...(prev||[])]);
+    if(upsertGasto)upsertGasto({...g,_updatedAt:ahora});
+    const reg={monto:m,fecha,motivo:motivo.trim(),por:sesion?.nombre||"Administración",gastoId:gid,registradoEn:ahora};
+    guardarVentaFn(setVentas,upsertVenta,sel.folio,vv=>modo==="sinPagar"
+      ?{...vv,incobrable:{...reg,monto:r2((Number(vv.incobrable?.monto)||0)+m)}}
+      :{...vv,reembolsos:[...(vv.reembolsos||[]),{...reg,metodo}]});
+    alert("✅ Registrado en Gastos");
+    reiniciar();
+  };
+  return(<Card title="🧾 Órdenes sin pagar y reembolsos → Gasto">
+    {!modo&&<div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8}}>
+      <button style={{...S.btnP,background:"linear-gradient(135deg,#c62828,#e53935)"}} onClick={()=>setModo("sinPagar")}>🚪 Orden que se fue sin pagar</button>
+      <button style={{...S.btnP,background:"linear-gradient(135deg,#6a1b9a,#8e24aa)"}} onClick={()=>setModo("reembolso")}>↩️ Reembolso al cliente</button>
+    </div>}
+    {modo&&<div>
+      <div style={{fontSize:13,fontWeight:800,color:"#1a3c5e",marginBottom:6}}>{modo==="sinPagar"?"🚪 Orden que se fue sin pagar":"↩️ Reembolso al cliente"}</div>
+      {!sel&&<>
+        <input style={S.inp} placeholder="Buscar por folio o cliente" value={q} onChange={e=>setQ(e.target.value)}/>
+        <div style={{maxHeight:260,overflowY:"auto",marginTop:6}}>
+          {candidatas.length===0&&<div style={{fontSize:12,color:"#888",padding:6}}>{modo==="sinPagar"?"No hay órdenes con saldo pendiente":"Sin resultados"}</div>}
+          {candidatas.map(v=>(
+            <div key={v.folio} onClick={()=>elegir(v)} style={{display:"flex",justifyContent:"space-between",padding:"7px 8px",borderBottom:"1px solid #f0f4f8",fontSize:13,cursor:"pointer"}}>
+              <div><strong>{v.clienteNombre||"Cliente"}</strong> <span style={{color:"#888",fontSize:11}}>{v.folio} · {fmtD(fechaLocal(v.fecha))}</span></div>
+              <div style={{fontSize:12}}>Total ${(v.total||0).toFixed(2)}{saldo(v)>0.004&&<span style={{color:"#c62828",fontWeight:700}}> · debe ${saldo(v).toFixed(2)}</span>}</div>
+            </div>))}
+        </div>
+      </>}
+      {sel&&<div style={{background:"#f8fbfd",borderRadius:10,padding:10}}>
+        <div style={{fontSize:13,marginBottom:8}}><strong>{sel.clienteNombre}</strong> · {sel.folio} · total ${(sel.total||0).toFixed(2)} · pagó ${((sel.abonos||[]).reduce((a,ab)=>a+(ab.monto||0),0)).toFixed(2)}{saldo(sel)>0.004?<span style={{color:"#c62828"}}> · debe ${saldo(sel).toFixed(2)}</span>:null} <button style={{background:"none",border:"none",color:"#2563a8",cursor:"pointer",fontSize:12}} onClick={()=>setSel(null)}>cambiar</button></div>
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8}}>
+          <div><label style={S.lbl}>{modo==="sinPagar"?"Monto que no se cobró":"Monto reembolsado"}</label><input type="number" style={S.inp} value={monto} onChange={e=>setMonto(e.target.value)}/></div>
+          <div><label style={S.lbl}>Fecha</label><input type="date" style={S.inp} value={fecha} onChange={e=>setFecha(e.target.value)}/></div>
+          {modo==="reembolso"&&<div style={{gridColumn:"1/-1"}}><label style={S.lbl}>¿De dónde salió el dinero?</label><select style={S.inp} value={metodo} onChange={e=>setMetodo(e.target.value)}>{PAGOS.map(p=><option key={p}>{p}</option>)}</select></div>}
+          <div style={{gridColumn:"1/-1"}}><label style={S.lbl}>Motivo</label><input style={S.inp} placeholder={modo==="sinPagar"?"Ej: retiró y no volvió a pagar, no contesta":"Ej: prenda dañada, se devolvió el valor"} value={motivo} onChange={e=>setMotivo(e.target.value)}/></div>
+        </div>
+        {modo==="reembolso"&&metodo==="Efectivo"&&<div style={{fontSize:11,color:"#e65100",marginTop:6}}>Si el reembolso salió de la caja, regístralo mejor como salida de caja para que cuadre el cierre (no las dos cosas).</div>}
+        <button style={{...S.btnP,width:"100%",marginTop:10}} onClick={guardar}>✅ Enviar a Gastos</button>
+      </div>}
+      <button style={{...S.btnC,width:"100%",marginTop:8}} onClick={reiniciar}>Cancelar</button>
+    </div>}
+  </Card>);
+}
+function Gastos({ventas=[],setVentas,upsertVenta,compras,setCompras,upsertCompra,empleadas,rolesPago,gastosFijosConfig,setGastosFijosConfig,upsertGastosFijosConfig,gastos,setGastos,sesion,upsertGasto,salidasCaja,activosFijos,setActivosFijos,upsertActivoFijo,inventario,setInventario,upsertInventario,kardexInsumos,setKardexInsumos,upsertKardexInsumo}){
   // 🏪 Proveedores ya usados antes (de facturas de gastos e insumos) — para autocompletar al escribir
   const proveedoresConocidos=[...new Set([...(gastos||[]).map(g=>g.proveedor),...(kardexInsumos||[]).map(k=>k.proveedor)].filter(Boolean))].sort();
   const [nv,setNv]=useState({descripcion:"",categoria:"Insumos/Suministros",proveedor:"",numeroFactura:"",monto:"",fecha:fechaHoyLocal(),metodoPago:"Efectivo",notas:""});
@@ -7467,6 +7565,7 @@ function Gastos({compras,setCompras,upsertCompra,empleadas,rolesPago,gastosFijos
   };
   return(<div style={S.panel}>
     <h2 style={S.ptitle}>🛒 Gastos & Facturas</h2>
+    {setVentas&&<PerdidasReembolsos ventas={ventas} setVentas={setVentas} upsertVenta={upsertVenta} setGastos={setGastos} upsertGasto={upsertGasto} sesion={sesion}/>}
     <div style={S.kgrid}>
       <div style={{...S.kpi,borderLeft:"4px solid #e53935"}}><div style={{fontSize:22}}>💸</div><div><div style={{fontWeight:800,fontSize:18,color:"#e53935"}}>${tot.toFixed(2)}</div><div style={{fontSize:12,fontWeight:600,color:"#1a3c5e"}}>Total {incluirSalidas?"(gastos + salidas)":"gastos"}</div></div></div>
       <div style={{...S.kpi,borderLeft:"4px solid #ff9800"}}><div style={{fontSize:22}}>🧾</div><div><div style={{fontWeight:800,fontSize:18,color:"#ff9800"}}>{fil.length+salidasFil.length}</div><div style={{fontSize:12,fontWeight:600,color:"#1a3c5e"}}>Movimientos</div></div></div>
@@ -11936,10 +12035,9 @@ const [showNotifsAdmin,setShowNotifsAdmin]=useState(false);
     if(rech)return{...rech,_rechazado:rechazadoDe(rech)};
     const recientes=mias.map((ap,i)=>({ap,i})).filter(({ap})=>Date.now()-Date.parse(ap.fecha)<=7*864e5&&!cerrada(ap));
     // 1) la caja MÁS ANTIGUA sin cierre que tuvo cobros; 2) si no, la última caja abierta sin cierre (si no es la que está usando)
+    // Solo se obliga a cerrar una caja si en ese turno SÍ cobró algo (una caja abierta sin cobros no pide cierre)
     const conCobros=recientes.find(({ap,i})=>!enUso(ap)&&tuvoCobros(ap,i));
     if(conCobros)return conCobros.ap;
-    const ult=mias[mias.length-1];
-    if(recientes.some(r=>r.ap.id===ult.id)&&!enUso(ult))return ult;
     return null;
   })();
   const cierreRechazado=aperturaPendiente?._rechazado||null;
@@ -12049,7 +12147,7 @@ const [showNotifsAdmin,setShowNotifsAdmin]=useState(false);
       {tab==="revisionCierres"&&<RevisionCierres cajas={cajas} upsertCaja={upsertCaja} sesion={sesion} puedeAceptar={puedeAceptarCierres(sesion,empleadas)}/>}
       {tab==="conciliacion"&&<Conciliacion ventas={ventas} setVentas={setVentas} upsertVenta={upsertVenta} depositos={depositos} setDepositos={setDepositos} upsertDeposito={upsertDeposito}/>}
       {tab==="conciliacionBanco"&&<ConciliacionBancaria ventas={ventas} setVentas={setVentas} upsertVenta={upsertVenta} depositos={depositos} setDepositos={setDepositos} upsertDeposito={upsertDeposito} gastos={gastos} setGastos={setGastos} upsertGasto={upsertGasto} empleadas={empleadas} rolesPago={rolesPago} estadosCuenta={estadosCuenta} setEstadosCuenta={setEstadosCuenta} upsertEstadoCuenta={upsertEstadoCuenta} sesion={sesion}/>}
-      {tab==="gastos"&&<Gastos compras={comprasInsumos} setCompras={setComprasInsumos} upsertCompra={upsertCompraInsumo} empleadas={empleadas} rolesPago={rolesPago} gastosFijosConfig={gastosFijosConfig} setGastosFijosConfig={setGastosFijosConfig} upsertGastosFijosConfig={upsertGastosFijosConfig} gastos={gastos} setGastos={setGastos} sesion={sesion} upsertGasto={upsertGasto} salidasCaja={salidasCaja} activosFijos={activosFijos} setActivosFijos={setActivosFijos} upsertActivoFijo={upsertActivoFijo} inventario={inventario} setInventario={setInventario} upsertInventario={upsertInventario} kardexInsumos={kardexInsumos} setKardexInsumos={setKardexInsumos} upsertKardexInsumo={upsertKardexInsumo}/>}
+      {tab==="gastos"&&<Gastos ventas={ventas} setVentas={setVentas} upsertVenta={upsertVenta} compras={comprasInsumos} setCompras={setComprasInsumos} upsertCompra={upsertCompraInsumo} empleadas={empleadas} rolesPago={rolesPago} gastosFijosConfig={gastosFijosConfig} setGastosFijosConfig={setGastosFijosConfig} upsertGastosFijosConfig={upsertGastosFijosConfig} gastos={gastos} setGastos={setGastos} sesion={sesion} upsertGasto={upsertGasto} salidasCaja={salidasCaja} activosFijos={activosFijos} setActivosFijos={setActivosFijos} upsertActivoFijo={upsertActivoFijo} inventario={inventario} setInventario={setInventario} upsertInventario={upsertInventario} kardexInsumos={kardexInsumos} setKardexInsumos={setKardexInsumos} upsertKardexInsumo={upsertKardexInsumo}/>}
       {tab==="martinizingAdmin"&&<MartinizingAdmin ventas={ventas} setVentas={setVentas} upsertVenta={upsertVenta} facturasMartinizing={facturasMartinizing} setFacturasMartinizing={setFacturasMartinizing} upsertFacturaMartinizing={upsertFacturaMartinizing} setSalidasCaja={setSalidasCaja} upsertSalida={upsertSalida} sesion={sesion}/>}
       {tab==="inventario"&&<Inventario inventario={inventario} setInventario={setInventario} upsertInventario={upsertInventario} kardexInsumos={kardexInsumos} setKardexInsumos={setKardexInsumos} upsertKardexInsumo={upsertKardexInsumo} empleadas={empleadas} sesion={sesion}/>}
       {tab==="comprasInsumos"&&<ComprasInsumos inventario={inventario} setInventario={setInventario} upsertInventario={upsertInventario} kardexInsumos={kardexInsumos} setKardexInsumos={setKardexInsumos} upsertKardexInsumo={upsertKardexInsumo} compras={comprasInsumos} setCompras={setComprasInsumos} upsertCompra={upsertCompraInsumo} gastos={gastos} setGastos={setGastos} upsertGasto={upsertGasto} sesion={sesion}/>}
