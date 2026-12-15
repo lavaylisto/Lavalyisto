@@ -57,6 +57,8 @@ if (firebaseListo) {
     // quedan en cola mientras la pestaña siga abierta, y la app conserva su copia local en localStorage.
     _db = initializeFirestore(app, {
       localCache: memoryLocalCache(),
+      // 🔧 Un campo "undefined" en una orden hacía fallar TODO el guardado de esa orden (el cambio se perdía y volvía atrás)
+      ignoreUndefinedProperties: true,
     });
     _storage = getStorage(app);
     // 🔒 SEGURIDAD: nos autenticamos de forma anónima automáticamente (sin pedirle nada a nadie).
