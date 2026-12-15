@@ -2641,6 +2641,9 @@ function Produccion({ventas:ventasTodas,setVentas,upsertVenta,empleadas,pins,eve
     const previos=(ventas.find(v=>v.folio===folio)?.clasificacion?.serviciosAdicionales||[]).filter(s=>s.posterior);
     const clasificacion={
       ...datos,
+      // 🔧 Se guarda EXPLÍCITO en false: el guardado en la nube MEZCLA el objeto y, si no se manda, se quedaba el
+      // "_soloExtras:true" viejo (de cuando se agregó un extra antes de revisar) y la orden nunca pasaba a lavar.
+      _soloExtras:false,
       serviciosAdicionales:[...previos,...(datos.serviciosAdicionales||[]).map(s=>({...s,estado:null,avisadoEn:null,confirmadoEn:null}))],
       empleadaId:empleadaId||null,timestamp:new Date().toISOString()
     };
