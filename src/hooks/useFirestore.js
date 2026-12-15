@@ -50,7 +50,7 @@ const guardarLocal = (key, val) => {
 
 const hoyLocal = () => {
   const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  return ${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")};
 };
 
 const visibles = (arr) => (arr || []).filter((x) => !x || !x._deleted);
@@ -186,7 +186,7 @@ export function useCollection(colName, localKey, defaultVal = []) {
           programarGuardado();
         }
       }, (err) => {
-        console.error(`Firestore [${colName}]:`, err.message);
+        console.error(Firestore [${colName}]:, err.message);
         setNube(false);
       });
     });
@@ -214,7 +214,19 @@ export function useCollection(colName, localKey, defaultVal = []) {
       const payload = { ...item, _updatedAt: new Date().toISOString() };
       const id = item._docId || item.folio || item.id?.toString();
       if (id) await setDoc(doc(db, colName, String(id)), payload, { merge: true });
-    } catch (e) { console.error(`Error guardando en ${colName}:`, e.message); }
+    } catch (e) {
+      console.error(Error guardando en ${colName}:, e.message);
+      // ⚠️ Avisar en pantalla (1 vez por minuto): si no se guarda en la nube, el cambio se pierde al sincronizar
+      try {
+        const k = "ll_err_guardado_" + colName;
+        const ult = Number(sessionStorage.getItem(k) || 0);
+        if (Date.now() - ult > 60000) {
+          sessionStorage.setItem(k, String(Date.now()));
+          const quien = item.folio ? ` (orden ${item.folio}${item.clienteNombre ? " · " + item.clienteNombre : ""})` : "";
+          alert(⚠️ No se pudo guardar en la nube${quien}.\nRevisa el internet y vuelve a intentarlo.\n\nDetalle: ${e.message});
+        }
+      } catch {}
+    }
   };
 
   // Borrado "suave": marca el documento para que todos los equipos lo quiten
@@ -225,7 +237,7 @@ export function useCollection(colName, localKey, defaultVal = []) {
       await authReady;
       await setDoc(doc(db, colName, String(docId)),
         { _deleted: true, _updatedAt: new Date().toISOString() }, { merge: true });
-    } catch (e) { console.error(`Error eliminando en ${colName}:`, e.message); }
+    } catch (e) { console.error(Error eliminando en ${colName}:, e.message); }
   };
 
   return { data, setData, loading: false, nube, upsert, remove };
