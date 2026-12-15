@@ -28,7 +28,7 @@ if(typeof window!=="undefined"){
 }
 import { useCollection } from "./hooks/useFirestore";
 import Campanas from "./Campanas";
-import { RevisionCierres, FaltantesCaja, DiferenciasCierreDia, puedeAceptarCierres, estadoCierresDia, contadoEfectivo, sobranteDe, sobranteJustificado } from "./CierresRevision";
+import { RevisionCierres, FaltantesCaja, DiferenciasCierreDia, puedeAceptarCierres, estadoCierresDia, contadoEfectivo, sobranteDe, sobranteJustificado, difFinalCierre, estaRegularizado } from "./CierresRevision";
 import { storage } from "./firebase";
 import { ref as storageRef, uploadBytes, getDownloadURL } from "firebase/storage";
 
@@ -10215,6 +10215,8 @@ function CierreCaja({cajas=[],ventas,empleadas,onLogout,onCierreListo,onResetCie
     // 🔑 Al cerrar, esa apertura queda CERRADA: se borra de este equipo para que el próximo turno pida abrir caja de nuevo
     try{localStorage.setItem(CK,JSON.stringify(d));if(ap?.id)localStorage.setItem("ll_ap_cerrada_"+ap.id,"1");if(!aperturaForzada)localStorage.removeItem(AK);}catch{}
     if(upsertCaja)upsertCaja(d); // ☁️ cierre guardado en la nube
+    // 🔁 Si rehízo un cierre rechazado, se marca el anterior como reemplazado
+    if(upsertCaja&&ap?.id)(cajas||[]).filter(x=>x.tipo==="cierre"&&x.anulado&&x.rehacer&&!x.reemplazadoPor&&x.aperturaId===ap.id).forEach(x=>upsertCaja({...x,reemplazadoPor:d.id}));
     setCg(d);
     if(onCierreListo)onCierreListo();
     imprimir(d);
@@ -11915,7 +11917,9 @@ const [showNotifsAdmin,setShowNotifsAdmin]=useState(false);
     const uidS=String(sesion.id);
     const mias=(cajas||[]).filter(c=>c.tipo==="apertura"&&!c.anulado&&String(c.empleadaId)===uidS&&c.fecha).sort((a,b)=>(a.fecha||"").localeCompare(b.fecha||""));
     if(!mias.length)return null;
-    const cerrada=ap=>(cajas||[]).some(c=>c.tipo==="cierre"&&!c.anulado&&c.aperturaId===ap.id)||(()=>{try{return !!localStorage.getItem("ll_ap_cerrada_"+ap.id);}catch{return false;}})();
+    // 🔁 Si Dayana RECHAZÓ el cierre de esa apertura, la caja vuelve a quedar abierta (aunque este equipo diga que ya se cerró)
+    const rechazadoDe=ap=>(cajas||[]).find(c=>c.tipo==="cierre"&&c.anulado&&c.rehacer&&c.aperturaId===ap.id);
+    const cerrada=ap=>(cajas||[]).some(c=>c.tipo==="cierre"&&!c.anulado&&c.aperturaId===ap.id)||(!rechazadoDe(ap)&&(()=>{try{return !!localStorage.getItem("ll_ap_cerrada_"+ap.id);}catch{return false;}})());
     let actual=null;try{actual=JSON.parse(localStorage.getItem(AK)||"null");}catch{}
     const enUso=ap=>cajaOk&&!esperandoApertura&&actual?.id===ap.id; // la caja que tiene abierta ahora
     // ¿Cobró algo en ese turno? (desde esa apertura hasta la siguiente apertura suya, o fin de ese día)
@@ -11927,6 +11931,9 @@ const [showNotifsAdmin,setShowNotifsAdmin]=useState(false);
         return quien===uidS&&t>=desde&&t<hasta&&fechaLocal(ab.fecha)===ap.dia;
       }));
     };
+    // Primero: cierres RECHAZADOS que hay que rehacer (hasta 15 días atrás)
+    const rech=mias.find(ap=>Date.now()-Date.parse(ap.fecha)<=15*864e5&&!cerrada(ap)&&rechazadoDe(ap));
+    if(rech)return{...rech,_rechazado:rechazadoDe(rech)};
     const recientes=mias.map((ap,i)=>({ap,i})).filter(({ap})=>Date.now()-Date.parse(ap.fecha)<=7*864e5&&!cerrada(ap));
     // 1) la caja MÁS ANTIGUA sin cierre que tuvo cobros; 2) si no, la última caja abierta sin cierre (si no es la que está usando)
     const conCobros=recientes.find(({ap,i})=>!enUso(ap)&&tuvoCobros(ap,i));
@@ -11935,14 +11942,25 @@ const [showNotifsAdmin,setShowNotifsAdmin]=useState(false);
     if(recientes.some(r=>r.ap.id===ult.id)&&!enUso(ult))return ult;
     return null;
   })();
-  if(!esAdmin&&aperturaPendiente&&(!cajaOk||esperandoApertura))return(
+  const cierreRechazado=aperturaPendiente?._rechazado||null;
+  if(!esAdmin&&aperturaPendiente&&(!cajaOk||esperandoApertura||cierreRechazado))return(
     <div style={{minHeight:"100vh",background:"#f0f4f8",fontFamily:"'DM Sans',sans-serif",padding:16}}>
       <div style={{maxWidth:640,margin:"0 auto"}}>
         <div style={{background:"#c62828",color:"#fff",borderRadius:14,padding:"14px 16px",marginBottom:14}}>
+          {cierreRechazado?<>
+          <div style={{fontWeight:800,fontSize:16}}>🔁 Tu cierre fue RECHAZADO — debes hacerlo de nuevo</div>
+          <div style={{fontSize:13,marginTop:4}}>{cierreRechazado.revision?.por||"Dayana"} rechazó tu cierre del turno que abriste el <strong>{new Date(aperturaPendiente.fecha).toLocaleString("es-EC",{weekday:"long",day:"numeric",month:"long",hour:"2-digit",minute:"2-digit"})}</strong>.{cierreRechazado.revision?.motivo?<> Motivo: <strong>{cierreRechazado.revision.motivo}</strong>.</>:null} Vuelve a contar el efectivo de ESE turno y confirma el cierre.</div>
+          <div style={{fontSize:12,marginTop:4,opacity:.9}}>Antes habías contado ${(Number(cierreRechazado.efN)||0).toFixed(2)}.</div>
+          </>:<>
           <div style={{fontWeight:800,fontSize:16}}>🔒 Tienes una caja sin cerrar</div>
           <div style={{fontSize:13,marginTop:4}}>Abriste caja el <strong>{new Date(aperturaPendiente.fecha).toLocaleString("es-EC",{weekday:"long",day:"numeric",month:"long",hour:"2-digit",minute:"2-digit"})}</strong> y no hiciste el cierre. Debes cerrarla antes de abrir una caja nueva. Cuenta el efectivo de ESE turno.</div>
+          </>}
         </div>
-        <CierreCaja aperturaForzada={aperturaPendiente} cajas={cajas} ventas={ventas} empleadas={empleadas} onLogout={onLogout} onCierreListo={handleCierreListo} onResetCierre={()=>setCierreOk(false)} sesion={sesion} salidasCaja={salidasCaja} setVentas={setVentas} upsertVenta={upsertVenta} upsertCaja={upsertCaja} eventosProduccion={eventosProduccion} cargas={cargas} maquinas={maquinas}/>
+        <CierreCaja aperturaForzada={aperturaPendiente} cajas={cajas} ventas={ventas} empleadas={empleadas} onLogout={onLogout} onCierreListo={()=>{
+          // Si rehízo un cierre rechazado y tiene OTRA caja abierta ahora mismo, sigue trabajando con esa
+          if(cierreRechazado&&cajaOk&&!esperandoApertura){try{const a=JSON.parse(localStorage.getItem(AK)||"null");if(a?.id&&a.id!==aperturaPendiente.id&&!localStorage.getItem("ll_ap_cerrada_"+a.id))return;}catch{}}
+          handleCierreListo();
+        }} onResetCierre={()=>setCierreOk(false)} sesion={sesion} salidasCaja={salidasCaja} setVentas={setVentas} upsertVenta={upsertVenta} upsertCaja={upsertCaja} eventosProduccion={eventosProduccion} cargas={cargas} maquinas={maquinas}/>
         <button style={{width:"100%",marginTop:12,padding:"10px",background:"transparent",color:"#888",border:"1px solid #d0dce8",borderRadius:10,fontSize:13,cursor:"pointer"}} onClick={onLogout}>Cerrar sesión</button>
       </div>
     </div>
@@ -12174,10 +12192,31 @@ function ResumenDia({ventas,empleadas,salidasCaja,cajas=[],bloquear=false,esAdmi
     upsertCaja({...c,sobranteRegularizado:{por:sesion?.nombre||"Administración",fecha:new Date().toISOString(),nota:nota.trim(),monto:sobranteDe(c)}});
   };
   const conSobrante=estCierres.cierres.filter(c=>sobranteDe(c)>0.004);
+  // ⚖️ Regularizar diferencia (SOLO administradora): dejar el cierre como cuadrado ($0) o cambiar el valor del faltante/sobrante
+  const conDiferencia=estCierres.cierres.filter(c=>Math.abs(c.dEf||0)>0.004||estaRegularizado(c));
+  const regularizar=c=>{
+    if(!esAdmin||!upsertCaja)return;
+    const orig=Number(c.dEf)||0;
+    const txt=window.prompt(`Regularizar cierre de ${c.emp}\nDiferencia original: ${orig<0?"faltante −$"+Math.abs(orig).toFixed(2):"sobrante +$"+orig.toFixed(2)}\n\nEscribe el NUEVO valor:\n• 0 = la caja cerró bien\n• -3.50 = faltante de $3.50\n• 2 = sobrante de $2.00`,"0");
+    if(txt==null)return;
+    const valor=parseFloat(String(txt).replace(",",".").replace("−","-"));
+    if(isNaN(valor)){alert("Valor no válido");return;}
+    const nota=window.prompt("Motivo de la regularización (obligatorio):");
+    if(nota==null)return;
+    if(!nota.trim()){alert("Escribe el motivo");return;}
+    const v=r2(valor);
+    // Si queda en faltante/sobrante distinto, se limpia la justificación anterior para no mezclar
+    upsertCaja({...c,regularizacion:{valor:v,original:orig,por:sesion?.nombre||"Administración",fecha:new Date().toISOString(),nota:nota.trim()},...(v>=-0.004?{faltanteJustificadoAdmin:null}:{}),...(v<=0.004?{sobranteRegularizado:null}:{})});
+  };
+  const quitarRegularizacion=c=>{
+    if(!esAdmin||!upsertCaja)return;
+    if(!window.confirm(`¿Quitar la regularización del cierre de ${c.emp}? Vuelve a la diferencia original.`))return;
+    upsertCaja({...c,regularizacion:null});
+  };
   // ⚖️ Justificar faltante (solo administradora): no se descuenta a la colaboradora (el faltante igual se resta de las ventas)
   const justificarFaltante=c=>{
     if(!esAdmin||!upsertCaja)return;
-    const nota=window.prompt(`Justificar faltante de $${Math.abs(c.dEf||0).toFixed(2)} de ${c.emp}.\nNo se le descontará a fin de mes.\n\nEscribe la justificación:`);
+    const nota=window.prompt(`Justificar faltante de $${Math.abs(difFinalCierre(c)).toFixed(2)} de ${c.emp}.\nNo se le descontará a fin de mes.\n\nEscribe la justificación:`);
     if(nota==null)return;
     if(!nota.trim()){alert("Escribe la justificación");return;}
     upsertCaja({...c,faltanteJustificadoAdmin:{por:sesion?.nombre||"Administración",fecha:new Date().toISOString(),nota:nota.trim()}});
@@ -12365,13 +12404,32 @@ function ResumenDia({ventas,empleadas,salidasCaja,cajas=[],bloquear=false,esAdmi
         ))}
       </Card>
 
-      {estCierres.cierres.filter(c=>(c.dEf||0)<-0.004).length>0&&(
+      {esAdmin&&upsertCaja&&conDiferencia.length>0&&(
+        <Card title="⚖️ Regularizar diferencias de caja (solo administración)">
+          <div style={{fontSize:11,color:"#666",marginBottom:6}}>Deja el cierre como cuadrado ($0) o cambia el valor del faltante/sobrante. El resumen, los descuentos y lo que ven las colaboradoras usan el valor regularizado.</div>
+          {conDiferencia.map(c=>{const orig=Number(c.dEf)||0;const fin=difFinalCierre(c);const reg=estaRegularizado(c);const fmt=n=>Math.abs(n)<0.005?"$0.00 (cuadra)":(n<0?"−$":"+$")+Math.abs(n).toFixed(2);return(
+            <div key={c.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,padding:"6px 0",borderBottom:"1px solid #f0f4f8",fontSize:13,flexWrap:"wrap"}}>
+              <div>
+                {c.emp} <span style={{fontSize:11,color:"#888"}}>{c.desdeApertura?`(turno ${new Date(c.desdeApertura).toLocaleTimeString("es-EC",{hour:"2-digit",minute:"2-digit"})}–${new Date(c.fecha).toLocaleTimeString("es-EC",{hour:"2-digit",minute:"2-digit"})})`:""}</span>
+                <div style={{fontSize:11}}>
+                  <span style={{color:"#888",textDecoration:reg?"line-through":"none"}}>Original {fmt(orig)}</span>
+                  {reg&&<span style={{color:"#2e7d32",fontWeight:700}}> → Regularizado {fmt(fin)} · {c.regularizacion.por}{c.regularizacion.nota?`: ${c.regularizacion.nota}`:""}</span>}
+                </div>
+              </div>
+              <div style={{display:"flex",gap:6}}>
+                <button style={{...S.btnS,fontSize:11,padding:"5px 10px",background:"#2e7d32",color:"#fff"}} onClick={()=>regularizar(c)}>{reg?"✏️ Cambiar":"⚖️ Regularizar"}</button>
+                {reg&&<button style={{...S.btnS,fontSize:10,padding:"4px 8px"}} onClick={()=>quitarRegularizacion(c)}>Deshacer</button>}
+              </div>
+            </div>);})}
+        </Card>
+      )}
+      {estCierres.cierres.filter(c=>difFinalCierre(c)<-0.004).length>0&&(
         <Card title="⚠️ Faltantes de caja del día">
-          {estCierres.cierres.filter(c=>(c.dEf||0)<-0.004).map(c=>(
+          {estCierres.cierres.filter(c=>difFinalCierre(c)<-0.004).map(c=>(
             <div key={c.id} style={{display:"flex",justifyContent:"space-between",padding:"5px 0",borderBottom:"1px solid #f0f4f8",fontSize:13}}>
               <div>{c.emp} <span style={{fontSize:11,color:"#888"}}>{c.desdeApertura?`(turno ${new Date(c.desdeApertura).toLocaleTimeString("es-EC",{hour:"2-digit",minute:"2-digit"})}–${new Date(c.fecha).toLocaleTimeString("es-EC",{hour:"2-digit",minute:"2-digit"})})`:""}</span> <span style={{fontSize:11,fontWeight:700,color:(c.faltanteJustificadoAdmin||c.revision?.faltanteJustificado)?"#2e7d32":"#c62828"}}>{(c.faltanteJustificadoAdmin||c.revision?.faltanteJustificado)?`· justificado, no se descuenta${c.faltanteJustificadoAdmin?.nota?`: ${c.faltanteJustificadoAdmin.nota}`:""}`:"· se descuenta a fin de mes"}</span>{!c.revision&&<span style={{fontSize:11,color:"#e65100"}}> · cierre sin aceptar</span>}</div>
               <div style={{display:"flex",gap:8,alignItems:"center"}}>
-                <strong style={{color:"#e65100"}}>-${Math.abs(c.dEf||0).toFixed(2)}</strong>
+                <strong style={{color:"#e65100"}}>-${Math.abs(difFinalCierre(c)).toFixed(2)}</strong>
                 {esAdmin&&upsertCaja&&((c.faltanteJustificadoAdmin||c.revision?.faltanteJustificado)
                   ?<button style={{...S.btnS,fontSize:10,padding:"4px 8px"}} onClick={()=>quitarJustifFaltante(c)}>Quitar justificación</button>
                   :<button style={{...S.btnS,fontSize:11,padding:"5px 10px",background:"#2e7d32",color:"#fff"}} onClick={()=>justificarFaltante(c)}>✅ Justificar</button>)}
