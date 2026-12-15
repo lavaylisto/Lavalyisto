@@ -125,7 +125,10 @@ label.fl{display:block;font-size:13px;font-weight:600;color:var(--mut);margin:10
 .strip button{font-weight:800;color:var(--navy)}
 .ov.gal{background:#000;justify-content:flex-start;padding-top:max(56px,env(safe-area-inset-top))}
 .gcap{color:#fff;font-weight:600;font-size:14px;white-space:pre-line;text-align:center;min-height:38px;margin-bottom:8px}
-.gimg{flex:1;min-height:0;width:100%;display:flex;align-items:center;justify-content:center;touch-action:pan-y}
+.gimg{flex:1;min-height:0;width:100%;display:flex;align-items:center;justify-content:center;touch-action:none;overflow:hidden}
+.gimg img{transform-origin:center center;will-change:transform;user-select:none;-webkit-user-drag:none}
+.gtools{display:flex;gap:8px;justify-content:center;margin-top:6px}
+.gtools button{color:#fff;font-size:15px;font-weight:700;padding:8px 14px;border-radius:10px;background:#ffffff1a}
 .gimg img{max-width:100%;max-height:100%;object-fit:contain;border-radius:10px}
 .gnav{display:flex;align-items:center;gap:18px;color:#fff;margin:10px 0}
 .gnav button{color:#fff;font-size:30px;width:52px;height:44px;border-radius:10px;background:#ffffff1a}
@@ -786,8 +789,6 @@ async function setEstado(e) {
     const errs = validarPaso2(r);
     if (errs.length) { r._showErr = true; r._errs = errs; render(); scrollTo({ top: 0, behavior: 'smooth' }); return }
     r.pares.forEach(p => { if (!p.porProd) p.porProd = cur._quien || '' });
-    const v = ventaDe(r);
-    if (v && (v.estado === 'recibido' || !v.estado)) api.actualizarVenta(v.id, { estado: 'proceso' }).then(() => { v.estado = 'proceso' }).catch(e => console.error(e));
   }
   if (e === 'revisado') {
     busy('Revisando…');
@@ -800,6 +801,15 @@ async function setEstado(e) {
     busy('Guardando…');
     const extra = { estado: e, ['t_' + e]: Date.now(), ['por_' + e]: cur._quien || '' };
     await persistCur(extra); Object.assign(r, extra); busy();
+    // 🔄 Actualiza el pedido en el sistema: etapa de la app y, al terminar la revisión (armado/empaquetado), "Enviar Listo para retirar"
+    const vSync = ventaDe(r);
+    if (vSync) {
+      const ahoraIso = new Date().toISOString();
+      const cambios = { zapatosApp: { estado: e, fecha: ahoraIso, por: cur._quien || '' } };
+      if (e === 'revisado') cambios.zapatosEmpaquetado = { fecha: ahoraIso, por: cur._quien || '', origen: 'app' };
+      if (e === 'proceso' && (vSync.estado === 'recibido' || !vSync.estado)) cambios.estado = 'proceso';
+      api.actualizarVenta(vSync.id, cambios).then(() => { Object.assign(vSync.raw || {}, cambios); if (cambios.estado) vSync.estado = cambios.estado }).catch(err => { console.error(err); toast('Guardado aquí, pero no se pudo actualizar el sistema: ' + motivoError(err)) });
+    }
     r._showErr = false; r._errs = null;
     if (e === 'revisado') { view = 'home'; tab = 'revisado'; render(); toast('Revisado ✓ — sigue en facturación') }
     else { render(); scrollTo(0, 0); toast(ESTADOS[e] + ' ✓') }
@@ -838,10 +848,15 @@ async function fullSrc(p) {
 function precarga(p) { fullSrc(p).then(u => { if (u && !fullCache.has(u)) { const i = new Image(); i.src = u; fullCache.add(u) } }) }
 function galeria(r, idx = 0) {
   const L = fotosDe(r); if (!L.length) return toast('Esta orden no tiene fotos');
-  const o = viewer(`<div class="gcap"></div><div class="gimg"><img alt=""></div><div class="gnav"><button data-g="-1">‹</button><span class="gnum"></span><button data-g="1">›</button></div><div class="gthumbs">${L.map((x, i) => `<img data-gi="${i}" loading="lazy" src="${x.p.local || x.p.thumb || x.p.url}">`).join('')}</div>`);
+  const o = viewer(`<div class="gcap"></div><div class="gimg"><img alt=""></div><div class="gnav"><button data-g="-1">‹</button><span class="gnum"></span><button data-g="1">›</button></div><div class="gtools"><button data-z="-1">➖</button><button data-z="0">⟲</button><button data-z="1">➕</button><button data-dl>⬇️ Descargar</button></div><div class="gthumbs">${L.map((x, i) => `<img data-gi="${i}" loading="lazy" src="${x.p.local || x.p.thumb || x.p.url}">`).join('')}</div>`);
   o.classList.add('gal');
   const img = o.querySelector('.gimg img');
+  // 🔍 Zoom: pellizcar con dos dedos, doble toque, rueda del mouse o botones ➖ ➕. Con zoom, se arrastra para moverse.
+  let z = 1, tx = 0, ty = 0;
+  const aplicar = () => { if (z <= 1.01) { z = 1; tx = 0; ty = 0 } img.style.transform = `translate(${tx}px,${ty}px) scale(${z})` };
+  const zoomA = nz => { z = Math.min(6, Math.max(1, nz)); if (z === 1) { tx = 0; ty = 0 } aplicar() };
   const show = i => {
+    z = 1; tx = 0; ty = 0; aplicar();
     idx = (i + L.length) % L.length; const x = L[idx];
     img.src = x.p.local || x.p.thumb || x.p.url;                       // al instante
     fullSrc(x.p).then(full => { if (full && full !== img.src) { const f = new Image(); f.onload = () => { if (L[idx] === x) img.src = full }; f.src = full } });
@@ -851,10 +866,56 @@ function galeria(r, idx = 0) {
     o.querySelector(`.gthumbs img[data-gi="${idx}"]`)?.scrollIntoView({ block: 'nearest', inline: 'center' });
     [1, -1].forEach(d => precarga(L[(idx + d + L.length) % L.length].p));
   };
-  o.addEventListener('click', e => { const b = e.target.closest('[data-g]'); if (b) show(idx + Number(b.dataset.g)); const t = e.target.closest('[data-gi]'); if (t) show(Number(t.dataset.gi)) });
-  let x0 = null;
-  o.querySelector('.gimg').addEventListener('touchstart', e => { x0 = e.touches[0].clientX }, { passive: true });
-  o.querySelector('.gimg').addEventListener('touchend', e => { if (x0 == null) return; const dx = e.changedTouches[0].clientX - x0; if (Math.abs(dx) > 40) show(idx + (dx < 0 ? 1 : -1)); x0 = null });
+  // ⬇️ Descargar la foto en tamaño completo (en celular abre "Guardar imagen")
+  const descargar = async () => {
+    const x = L[idx];
+    try {
+      busy('Preparando foto…');
+      const url = (await fullSrc(x.p)) || x.p.local || x.p.thumb || x.p.url;
+      const blob = await (await fetch(url)).blob();
+      const nombre = `${r.orden || 'zapatos'}_${x.lab || 'foto'}_${idx + 1}`.replace(/[^\w\-]+/g, '_').slice(0, 80) + '.jpg';
+      const file = new File([blob], nombre, { type: blob.type || 'image/jpeg' });
+      busy();
+      if (navigator.canShare && /iPhone|iPad|Android/i.test(navigator.userAgent) && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: nombre }).catch(() => { }); return }
+      const u = URL.createObjectURL(file); const a = document.createElement('a'); a.href = u; a.download = nombre; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 4000);
+      toast('Foto descargada ✓');
+    } catch (err) { console.error(err); busy(); toast('No se pudo descargar la foto') }
+  };
+  o.addEventListener('click', e => {
+    const b = e.target.closest('[data-g]'); if (b) show(idx + Number(b.dataset.g));
+    const t = e.target.closest('[data-gi]'); if (t) show(Number(t.dataset.gi));
+    const zb = e.target.closest('[data-z]'); if (zb) { const d = Number(zb.dataset.z); d === 0 ? zoomA(1) : zoomA(z * (d > 0 ? 1.5 : 1 / 1.5)) }
+    if (e.target.closest('[data-dl]')) descargar();
+  });
+  const area = o.querySelector('.gimg');
+  area.addEventListener('wheel', e => { e.preventDefault(); zoomA(z * (e.deltaY < 0 ? 1.2 : 1 / 1.2)) }, { passive: false });
+  area.addEventListener('dblclick', () => { if (matchMedia('(pointer:fine)').matches) zoomA(z > 1 ? 1 : 2.5) });
+  // Gestos táctiles: 1 dedo = deslizar (sin zoom) o mover (con zoom); 2 dedos = pellizcar
+  let x0 = null, y0 = null, pan = null, pinch = null, ultTap = 0, movio = false;
+  const dist = t => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+  area.addEventListener('touchstart', e => {
+    movio = false;
+    if (e.touches.length === 2) { pinch = { d: dist(e.touches), z }; pan = null; x0 = null; return }
+    x0 = e.touches[0].clientX; y0 = e.touches[0].clientY;
+    if (z > 1) pan = { x: x0, y: y0, tx, ty };
+  }, { passive: true });
+  area.addEventListener('touchmove', e => {
+    if (pinch && e.touches.length === 2) { e.preventDefault(); movio = true; zoomA(pinch.z * dist(e.touches) / pinch.d); return }
+    if (pan && e.touches.length === 1) { e.preventDefault(); movio = true; tx = pan.tx + (e.touches[0].clientX - pan.x); ty = pan.ty + (e.touches[0].clientY - pan.y); aplicar() }
+  }, { passive: false });
+  area.addEventListener('touchend', e => {
+    if (pinch) { if (e.touches.length < 2) pinch = null; x0 = null; return }
+    if (pan) { pan = null; x0 = null; if (!movio) { const ahora = Date.now(); if (ahora - ultTap < 300) zoomA(1); ultTap = ahora } return }
+    if (x0 == null) return;
+    const dx = e.changedTouches[0].clientX - x0, dy = e.changedTouches[0].clientY - y0; x0 = null;
+    if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy)) { show(idx + (dx < 0 ? 1 : -1)); return }
+    if (Math.abs(dx) < 10 && Math.abs(dy) < 10) { const ahora = Date.now(); if (ahora - ultTap < 300) { zoomA(z > 1 ? 1 : 2.5); ultTap = 0 } else ultTap = ahora }
+  });
+  // Arrastrar con el mouse cuando hay zoom (computadora)
+  let md = null;
+  area.addEventListener('mousedown', e => { if (z > 1) { md = { x: e.clientX, y: e.clientY, tx, ty }; e.preventDefault() } });
+  addEventListener('mousemove', e => { if (md) { tx = md.tx + e.clientX - md.x; ty = md.ty + e.clientY - md.y; aplicar() } });
+  addEventListener('mouseup', () => { md = null });
   const key = e => { if (!document.body.contains(o)) return removeEventListener('keydown', key); if (e.key === 'ArrowRight') show(idx + 1); if (e.key === 'ArrowLeft') show(idx - 1); if (e.key === 'Escape') o.remove() };
   addEventListener('keydown', key);
   show(idx);
