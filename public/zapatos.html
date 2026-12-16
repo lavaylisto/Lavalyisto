@@ -294,7 +294,15 @@ async function firebaseBackend(cfg) {
       const desde = new Date(Date.now() - CONFIG.diasPedidos * 864e5).toISOString();
       return (await F.getDocs(F.query(F.collection(db, CONFIG.ventas), F.where('fecha', '>=', desde)))).docs.map(d => ({ _id: d.id, ...d.data() }));
     },
-    find: async t => (await F.getDocs(F.query(col, F.where('orden', '==', t), F.limit(10)))).docs.map(d => d.data())
+    find: async t => (await F.getDocs(F.query(col, F.where('orden', '==', t), F.limit(10)))).docs.map(d => d.data()),
+    buscarVentas: async t => {
+      const vc = F.collection(db, CONFIG.ventas), T = String(t).trim().toUpperCase();
+      const [a, b] = await Promise.all([
+        F.getDocs(F.query(vc, F.where('folio', '==', folioDe(T)), F.limit(5))),
+        F.getDocs(F.query(vc, F.where('clienteNombre', '>=', T), F.where('clienteNombre', '<=', T + '\uf8ff'), F.limit(15)))
+      ]);
+      const m = new Map(); [...a.docs, ...b.docs].forEach(d => m.set(d.id, { _id: d.id, ...d.data() })); return [...m.values()];
+    }
   };
 }
 
@@ -320,6 +328,7 @@ function demoBackend() {
     update: (id, data) => put({ ...(mem.get(id) || {}), ...data }),
     recent: async () => { try { const all = await tx('readonly', s => s.getAll()); (all || []).forEach(r => mem.set(r.id, r)) } catch { } return [...mem.values()].sort((a, b) => b.fecha - a.fecha).slice(0, 60) },
     find: async t => [...mem.values()].filter(r => r.orden === t),
+    buscarVentas: async t => DEMO_VENTAS.filter(v => v.folio === folioDe(t) || v.clienteNombre.startsWith(String(t).toUpperCase())),
     ventasActivas: async () => DEMO_VENTAS,
     usuarios: async () => CONFIG.empleadas.map((e, i) => ({ id: String(i + 1), usuario: e.nombre.split(' ')[0].toLowerCase(), clave: String(e.codigo), nombre: e.nombre, rol: 'Empleada' })),
     limpiarFotos: async () => 0,
@@ -381,7 +390,9 @@ const clean = p => ok(p) ? { url: p.url, thumb: p.thumb, por: p.por || '', t: p.
 const actor = () => view === 'new' ? draft?.recibidoPor || '' : cur?._quien || '';
 const cleanObj = o => Object.fromEntries(Object.entries(o || {}).map(([k, v]) => [k, clean(v)]).filter(([, v]) => v));
 const cleanExtra = x => ({ id: x.id, tipo: x.tipo || '', precio: x.precio || '', nota: x.nota || '', estado: x.estado || 'borrador', t_envio: x.t_envio || null, t_resp: x.t_resp || null, foto: clean(x.foto) });
-const cleanPares = ps => ps.map(p => ({ id: p.id, desc: p.desc || '', nov: p.nov || [], nota: p.nota || '', sinPlant: !!p.sinPlant, f: cleanObj(p.f), novFotos: (p.novFotos || []).map(clean).filter(Boolean), d: cleanObj(p.d), check: { ...(p.check || {}) }, obsProd: p.obsProd || '', porProd: p.porProd || '', obsFotos: (p.obsFotos || []).map(clean).filter(Boolean), extras: (p.extras || []).map(cleanExtra) }));
+const cleanPares = ps => ps.map(p => ({ id: p.id, desc: p.desc || '', nov: p.nov || [], nota: p.nota || '', sinPlant: !!p.sinPlant, f: cleanObj(p.f), novFotos: (p.novFotos || []).map(clean).filter(Boolean), d: cleanObj(p.d), check: { ...(p.check || {}) }, obsProd: p.obsProd || '', porProd: p.porProd || '', obsFotos: (p.obsFotos || []).map(clean).filter(Boolean), extras: (p.extras || []).map(cleanExtra), pendiente: !!p.pendiente, recibidoTarde: p.recibidoTarde || null }));
+const porTraer = r => (r.pares || []).filter(p => p.pendiente).length;   // pares pagados que el cliente aún no trae
+const activos = r => r.pares.filter(p => !p.pendiente);
 const allPhotos = rec => rec.pares.flatMap(p => [...Object.values(p.f || {}), ...(p.novFotos || []), ...(p.obsFotos || []), ...Object.values(p.d || {}), ...(p.extras || []).map(x => x.foto)]).filter(Boolean);
 const pendientes = r => (r.pares || []).reduce((n, p) => n + (p.extras || []).filter(x => x.estado === 'pendiente').length, 0);
 
@@ -488,7 +499,9 @@ const folioDe = s => { s = String(s || '').trim().toUpperCase(); return /^LL-/.t
 const ventaDe = r => r.ventaId ? ventas.find(v => v.folio === r.ventaId) : null;
 const visibles = () => cache.filter(r => !r.ventaId || !ventasOK || ventaDe(r));   // entregado en el sistema → desaparece
 const desdeMs = new Date(CONFIG.desdeFecha + 'T00:00:00').getTime();
-const porRecibir = () => ventas.filter(v => !cache.some(r => r.ventaId === v.folio) && (v.estado || 'recibido') === 'recibido' && Date.parse(v.fecha || 0) >= desdeMs);
+const porRecibir = () => ventas.filter(v => !cache.some(r => r.ventaId === v.folio) && ['recibido', 'porrecibir', 'proceso'].includes(String(v.estado || 'recibido').toLowerCase()) && Date.parse(v.fecha || 0) >= desdeMs);
+// Al buscar: cualquier pedido activo con zapatos que aún no tiene fotos (sin filtro de fecha ni estado)
+const sinFotosAun = () => ventas.filter(v => !cache.some(r => r.ventaId === v.folio) && !['listo', 'entregado'].includes(String(v.estado).toLowerCase()));
 const fechaCorta = s => { if (!s) return ''; const d = new Date(String(s).length === 10 ? s + 'T12:00' : s); return isNaN(d) ? s : d.toLocaleDateString('es-EC', { weekday: 'short', day: 'numeric', month: 'short' }) };
 const sysPill = v => v ? `<span class="pill p-sys">Sistema: ${esc(v.estado)}</span>` : '';
 
@@ -496,8 +509,9 @@ function homeHTML() {
   const vis = visibles();
   const counts = Object.fromEntries(Object.keys(ESTADOS).map(e => [e, vis.filter(r => normEstado(r.estado) === e).length]));
   counts.auth = vis.filter(r => pendientes(r)).length;
+  counts.traer = vis.filter(r => porTraer(r)).length;
   counts.porRecibir = porRecibir().length;
-  const TABS = [['porRecibir', '📥 Por recibir'], ...Object.entries(ESTADOS), ['auth', '⏳ Por autorizar']];
+  const TABS = [['porRecibir', '📥 Por recibir'], ...Object.entries(ESTADOS), ['traer', '⏳ Por traer'], ['auth', '⏳ Por autorizar']];
   return `<header class="top"><div class="brand">Lava<span>&</span>Listo<small>Zapatos</small></div><button class="icon" data-act="diag" title="Revisar conexión">🩺</button><button class="icon" data-act="refresh" title="Actualizar">↻</button></header>
   <div class="ses">👤 ${esc(sesion?.nombre || '')}<button data-act="salir">Salir</button></div>
   <main>
@@ -515,9 +529,9 @@ function renderList() {
   const m = s => String(s || '').toLowerCase().includes(t);
   const vis = visibles();
   let vRows = [], rRows = [];
-  if (t) { vRows = porRecibir().filter(v => m(v.folio) || m(v.cliente)); rRows = cache.filter(r => m(r.orden) || m(r.cliente)) }
+  if (t) { vRows = sinFotosAun().filter(v => m(v.folio) || m(v.cliente)); rRows = cache.filter(r => m(r.orden) || m(r.cliente)) }
   else if (tab === 'porRecibir') vRows = porRecibir();
-  else rRows = tab === 'auth' ? vis.filter(r => pendientes(r)) : vis.filter(r => normEstado(r.estado) === tab);
+  else rRows = tab === 'traer' ? vis.filter(r => porTraer(r)) : tab === 'auth' ? vis.filter(r => pendientes(r)) : vis.filter(r => normEstado(r.estado) === tab);
   const vHTML = vRows.map(v => `<button class="item" data-act="recibir" data-id="${esc(v.folio)}">
       <div class="th" style="display:grid;place-items:center;font-size:24px">👟</div>
       <div class="grow"><div class="n">${esc(v.folio)}</div><div class="c">${esc(v.cliente)} · ${v.pares} par${v.pares > 1 ? 'es' : ''}${v.entrega ? ' · entrega ' + fechaCorta(v.entrega) : ''}</div><div class="small">Sistema: ${esc(v.estado || '—')}</div></div>
@@ -526,10 +540,10 @@ function renderList() {
   const entregado = r => r.ventaId && ventasOK && !ventaDe(r);
   const rHTML = rRows.map(r => { const v = ventaDe(r); return `${t ? '<div class="sres">' : ''}<button class="item" data-act="open" data-id="${r.id}">
       <div class="th" style="${firstThumb(r) ? `background-image:url('${firstThumb(r)}')` : ''}"></div>
-      <div class="grow"><div class="n">${esc(r.orden)}</div><div class="c">${esc(r.cliente)} · ${r.pares.length} par${r.pares.length > 1 ? 'es' : ''}${v?.entrega ? ' · entrega ' + fechaCorta(v.entrega) : ' · ' + ago(r.fecha)}</div>${v ? `<div class="small">Sistema: ${esc(v.estado)}</div>` : ''}</div>
-      ${pendientes(r) ? '<span class="pill p-auth">⏳ autorización</span>' : t ? (entregado(r) ? '<span class="pill p-sys">Entregado</span>' : pill(normEstado(r.estado))) : ''}
+      <div class="grow"><div class="n">${esc(r.orden)}</div><div class="c">${esc(r.cliente)} · ${r.pares.length} par${r.pares.length > 1 ? 'es' : ''}${porTraer(r) ? ` (${r.pares.length - porTraer(r)} recibidos)` : ''}${v?.entrega ? ' · entrega ' + fechaCorta(v.entrega) : ' · ' + ago(r.fecha)}</div>${v ? `<div class="small">Sistema: ${esc(v.estado)}</div>` : ''}</div>
+      ${porTraer(r) ? `<span class="pill p-auth">⏳ ${porTraer(r)} por traer</span>` : ''}${pendientes(r) ? '<span class="pill p-auth">⏳ autorización</span>' : t ? (entregado(r) ? '<span class="pill p-sys">Entregado</span>' : pill(normEstado(r.estado))) : ''}
     </button>${t ? strip(r) + '</div>' : ''}` }).join('');
-  el.innerHTML = vHTML + rHTML || `<div class="empty">${t ? `No está entre las órdenes recientes.<br><br><button class="btn alt" data-act="findremote">Buscar ${esc(folioDe(q))} en todas las órdenes</button>` : tab === 'porRecibir' ? 'Todos los pedidos con zapatos ya tienen fotos ✓' : 'Nada por aquí 👟'}</div>
+  el.innerHTML = vHTML + rHTML || `<div class="empty">${t ? `No está entre las órdenes recientes.<br><br><button class="btn alt" data-act="findremote">Buscar "${esc(q.trim())}" en todos los pedidos del sistema</button>` : tab === 'porRecibir' ? 'Todos los pedidos con zapatos ya tienen fotos ✓' : 'Nada por aquí 👟'}</div>
     ${t || tab === 'porRecibir' ? '<button class="btn alt" style="width:100%;margin-top:8px" data-act="new">Recepción manual (sin pedido en el sistema)</button>' : ''}`;
 }
 
@@ -554,8 +568,12 @@ function newHTML() {
 }
 function parFormHTML(p, i, se) {
   const pid = p.id;
+  if (p.pendiente) return `<div class="card" style="border-style:dashed"><h3>👟 Par ${i + 1} <span class="pill p-auth">⏳ por traer</span>${draft.pares.length > 1 ? `<button class="x" data-act="delpar" data-id="${pid}">Quitar</button>` : ''}</h3>
+    <label class="chk"><input type="checkbox" data-pf="pendiente" data-id="${pid}" checked> ⏳ El cliente no trajo este par (lo traerá después)</label>
+    <p class="meta" style="margin:0">Queda pendiente. Cuando lo traiga, ábrelo desde la pestaña <b>⏳ Por traer</b> y toma sus fotos.</p></div>`;
   return `<div class="card">
     <h3>👟 Par ${i + 1}${draft.pares.length > 1 ? `<button class="x" data-act="delpar" data-id="${pid}">Quitar</button>` : ''}</h3>
+    <label class="chk" style="margin-bottom:8px"><input type="checkbox" data-pf="pendiente" data-id="${pid}" ${p.pendiente ? 'checked' : ''}> ⏳ El cliente no trajo este par (lo traerá después)</label>
     <input class="in" data-pf="desc" data-id="${pid}" value="${esc(p.desc)}" placeholder="Marca / color (ej. Nike blanco)">
     <div class="sec">Fotos antes <span class="hint">obligatorias</span></div>
     <div class="grid">${ANTES.map(([k, l]) => tile(`${pid}-f-${k}`, p.f, k, l, '', { req: 1, showErr: se })).join('')}</div>
@@ -573,8 +591,10 @@ function validate(d) {
   const e = [];
   if (!d.orden.trim()) e.push('N° de orden');
   if (!d.cliente.trim()) e.push('Nombre del cliente');
+  if (d.pares.every(p => p.pendiente)) e.push('Al menos un par debe estar recibido (todos están marcados "por traer")');
   d.pares.forEach((p, i) => {
     const n = `Par ${i + 1}: `;
+    if (p.pendiente) return;
     ANTES.forEach(([k, l]) => { if (!p.f[k]) e.push(n + 'foto ' + l.toLowerCase()) });
     if (tieneObs(p) && !p.novFotos.length) e.push(n + 'foto de la observación');
   });
@@ -599,6 +619,7 @@ function detailHTML() {
   <main>
     ${r._errs?.length ? `<div class="errs"><b>Falta completar:</b><ul>${r._errs.map(e => `<li>${esc(e)}</li>`).join('')}</ul></div>` : ''}
     <div class="card hd"><div class="grow"><div class="n">${esc(r.cliente)}</div><div class="meta">${r.pares.length} par${r.pares.length > 1 ? 'es' : ''}${tel}<br>Recibió ${esc(r.recibidoPor || '—')} · ${ago(r.fecha)}${r.por_revisado ? ` · Revisó ${esc(r.por_revisado)}` : ''}${r._quien ? `<br>👤 Trabajando: <b>${esc(r._quien)}</b>` : ''}${(v => v ? `<br>Sistema: <b>${esc(v.estado)}</b>${v.entrega ? ' · entrega ' + fechaCorta(v.entrega) : ''}<br>${esc(v.zap.map(it => `${nombreServ(it)} ×${it.piezas || 1}`).join(', '))}` : '')(ventaDe(r))}</div></div>${pill(r.estado)}</div>
+    ${porTraer(r) ? `<div class="demo">⏳ <b>${porTraer(r)} par${porTraer(r) > 1 ? 'es' : ''} por traer.</b> El cliente ya pagó; cuando lo traiga toca "Ya lo trajo · tomar fotos".</div>` : ''}
     ${r.estado === 'revisado' ? `<div class="guide" style="margin-bottom:12px">${vv && vv.estado === 'listo' ? `✅ <b>Listo para retirar</b> — cliente avisado${vv.raw?.msgListo?.fecha ? ' ' + ago(Date.parse(vv.raw.msgListo.fecha)) : ''}${r.listoPor ? ` por ${esc(r.listoPor)}` : ''}. La entrega y el cobro siguen en el sistema.` : vv && !vv.soloZapatos ? '✓ Zapatos revisados y armados. Este pedido también tiene <b>ropa u otros servicios</b>: el "Listo para retirar" se confirma en el sistema cuando todo esté listo.' : '✓ Revisado y armado. Ya puedes avisar al cliente que está listo para retirar.'}${cobrar.length ? `<br><b>Cobrar adicional:</b> ${esc(cobrar.join(', '))}` : ''}</div>` : ''}
     ${r.fotosEliminadas ? `<div class="demo">📷 Las fotos de esta orden se eliminaron (más de ${CONFIG.diasFotos} días).</div>` : ''}
     <button class="btn mint" style="width:100%;margin-bottom:12px" data-act="galcur">🖼️ Ver todas las fotos (${fotosDe(r).length})</button>
@@ -606,18 +627,33 @@ function detailHTML() {
   </main>
   <div class="bar">${act}</div>`;
 }
+function pendienteHTML(r, p, i) {
+  const pid = p.id, se = p._err;
+  if (!p._recibiendo) return `<div class="card" style="border-style:dashed"><h3>👟 Par ${i + 1} <span class="pill p-auth">⏳ por traer</span></h3>
+    <p class="meta" style="margin:0 0 10px">El cliente pagó este par pero todavía no lo trae. Los demás pares siguen su proceso normal.</p>
+    ${['listo', 'entregado'].includes(r.estado) ? '' : `<button class="btn mint" style="width:100%" data-act="recibirpar" data-id="${pid}">📥 Ya lo trajo · tomar fotos</button>`}</div>`;
+  return `<div class="card"><h3>👟 Par ${i + 1} <span class="pill p-recibido">recibiendo</span></h3>
+    <input class="in" data-tpf="desc" data-id="${pid}" value="${esc(p.desc || '')}" placeholder="Marca / color (ej. Nike blanco)">
+    <div class="sec">Fotos antes <span class="hint">obligatorias</span></div>
+    <div class="grid">${ANTES.map(([k, l]) => tile(`${pid}-f-${k}`, p.f, k, l, '', { req: 1, showErr: se })).join('')}</div>
+    <div class="sec">Observación <span class="hint">opcional</span></div>
+    <textarea class="in" rows="2" data-tpf="nota" data-id="${pid}" placeholder="Ej. mancha en la punta">${esc(p.nota || '')}</textarea>
+    <div class="grid g3" style="margin-top:8px">${p.novFotos.map((_, j) => tile(`${pid}-n-${j}`, p.novFotos, j, 'Observación ' + (j + 1), '')).join('')}${tile(`${pid}-n-${p.novFotos.length}`, p.novFotos, p.novFotos.length, p.novFotos.length ? 'Otra' : 'Foto', '', { req: se && (p.nota || '').trim() && !p.novFotos.length, showErr: se })}</div>
+    <div class="row" style="margin-top:12px"><button class="btn alt" data-act="cancelpar" data-id="${pid}">Cancelar</button><button class="btn mint" data-act="okpar" data-id="${pid}">Guardar par recibido</button></div></div>`;
+}
 function parDetailHTML(r, p, i) {
+  if (p.pendiente) return pendienteHTML(r, p, i);
   const pid = p.id, ro = { readonly: 1 };
   const rev = r.estado === 'revision', showRev = rev || r.estado === 'revisado';
   const aopt = rev ? { req: 1, showErr: r._showErr } : ro;
   const nov = p.nov.length || p.nota ? `<div class="sec">Novedades</div><div class="chips">${p.nov.map(n => `<span class="chip on">${esc(n)}</span>`).join('')}</div>${p.nota ? `<p class="meta" style="margin:8px 0 0">📝 ${esc(p.nota)}</p>` : ''}` : '';
   const ck = (k, label) => `<label class="chk ${rev && r._showErr && !p.check[k] ? 'bad' : ''}"><input type="checkbox" data-ck="${k}" data-id="${pid}" ${p.check[k] ? 'checked' : ''} ${rev ? '' : 'disabled'}> ${label}</label>`;
   return `<div class="card">
-    <h3>👟 Par ${i + 1}${p.desc ? ` <span class="meta" style="font-weight:500">· ${esc(p.desc)}</span>` : ''}${ok(fotoAntes(p)) && ok(p.d?.zapato) ? `<button class="cmpbtn" data-act="cmp" data-id="${pid}">Antes / Después</button>` : ''}</h3>
+    <h3>👟 Par ${i + 1}${p.desc ? ` <span class="meta" style="font-weight:500">· ${esc(p.desc)}</span>` : ''}${p.recibidoTarde ? ` <span class="pill p-sys" title="Recibido después">📥 ${esc(fechaCorta(new Date(p.recibidoTarde.t).toISOString()))}</span>` : ''}${ok(fotoAntes(p)) && ok(p.d?.zapato) ? `<button class="cmpbtn" data-act="cmp" data-id="${pid}">Antes / Después</button>` : ''}</h3>
     <div class="sec">Antes</div>
     <div class="grid g4">${(p.f.zapato && !p.f.der ? [['zapato', 'Zapato completo'], ['suela', 'Suela']] : ANTES).map(([k, l]) => tile(`${pid}-f-${k}`, p.f, k, l, '', ro)).join('')}${p.novFotos.map((_, j) => tile(`${pid}-n-${j}`, p.novFotos, j, 'Observación', '', ro)).join('')}</div>
     ${nov}
-    ${r.estado === 'recibido' ? paso2HTML(r, p) : `<div class="sec">Plantillas</div>
+    ${r.estado === 'recibido' || (['proceso', 'revision'].includes(r.estado) && !p.sinPlant && !(ok(p.f.plA) && ok(p.f.plB)) && !p.f.piA) ? paso2HTML(r, p) : `<div class="sec">Plantillas</div>
     ${p.sinPlant ? '<p class="meta" style="margin:0">No trae plantillas / son fijas</p>' : (p.f.piA ? `<div class="grid g4">${PLANT_OLD.map(([k, l, s]) => tile(`${pid}-f-${k}`, p.f, k, l, s, ro)).join('')}</div>` : `<div class="grid">${PLANT.map(([k, l, s]) => tile(`${pid}-f-${k}`, p.f, k, l, s, ro)).join('')}</div>`)}
     ${p.obsProd || p.obsFotos.length ? `<div class="sec">Observación de producción</div>${p.obsProd ? `<p class="meta" style="margin:0 0 8px">📝 ${esc(p.obsProd)}${p.porProd ? ` — ${esc(p.porProd)}` : ''}</p>` : ''}<div class="grid g3">${p.obsFotos.map((_, j) => tile(`${pid}-o-${j}`, p.obsFotos, j, 'Observación', '', ro)).join('')}</div>` : ''}`}
     ${showRev ? `<div class="sec">Revisión y armado</div>
@@ -646,6 +682,7 @@ function validarPaso2(r) {
   const e = [];
   r.pares.forEach((p, i) => {
     const n = r.pares.length > 1 ? `Par ${i + 1}: ` : '';
+    if (p.pendiente) return;
     if (!p.sinPlant) PLANT.forEach(([k, l, s]) => { if (!ok(p.f[k])) e.push(`${n}foto de plantillas ${s} (o marca "No trae plantillas")`) });
   });
   const err = allPhotos(r).filter(x => x.st === 'err' || x.st === 'up').length;
@@ -662,7 +699,7 @@ function msgListo(r, v, fundas, nota) {
   r.pares.forEach(p => (p.extras || []).forEach(x => { if (x.estado === 'hecho' || x.estado === 'autorizado') dec.push(`🔹 *Incluye ${x.tipo} autorizado*${x.precio ? `: $${Number(x.precio).toFixed(2)}` : ''}`); else if (x.estado === 'rechazado') dec.push(`🔹 *${x.tipo}:* no autorizado por el cliente`) }));
   return `🫧 *LAVA & LISTO* 🫧\n_Lavanderia & Limpieza Especializada_\n${L}\n¡Hola *${v.cliente}*! 🎉\n\nTu pedido *${v.folio}* ya esta\n✨ *LISTO PARA RETIRAR* ✨\n${L}` +
     (fundas !== '' ? `\n🛍️ *Número de fundas:* ${fundas}\n${L}` : '') + (nota.trim() ? `\n📝 *Nota importante:* ${nota.trim()}\n${L}` : '') +
-    (dec.length ? `\n${dec.join('\n')}\n${L}` : '') + (pend > 0 ? `\n⏳ *Saldo al retirar:* $${pend.toFixed(2)}\n${L}` : '') +
+    (dec.length ? `\n${dec.join('\n')}\n${L}` : '') + (porTraer(r) ? `\n👟 *Pares pendientes por traer:* ${porTraer(r)}\n${L}` : '') + (pend > 0 ? `\n⏳ *Saldo al retirar:* $${pend.toFixed(2)}\n${L}` : '') +
     `\n🕐 Te esperamos en nuestro local\n¡Gracias por tu preferencia! 💙\n📍 Ricaurte, Cuenca`;
 }
 const NOTAS_RAP = ['No salió por completo la mancha de ', 'Se cobrará un valor adicional de $', 'El zapato tenía la mancha de ', ' que no se pudo retirar'];
@@ -739,6 +776,8 @@ function validarRevision(r) {
   const e = [];
   r.pares.forEach((p, i) => {
     const n = r.pares.length > 1 ? `Par ${i + 1}: ` : '';
+    if (p.pendiente) return;
+    if (!p.sinPlant && !p.f.piA && !(ok(p.f.plA) && ok(p.f.plB))) e.push(n + 'faltan fotos de plantillas (paso 2)');
     if (!p.check.zapato) e.push(n + 'marcar zapato revisado');
     if (!p.sinPlant && !p.check.plant) e.push(n + 'marcar plantillas puestas');
     if (!p.check.cord) e.push(n + 'marcar cordones');
@@ -993,6 +1032,19 @@ document.addEventListener('click', async ev => {
   if (a === 'draftdel') { borrarBorrador(); render(); return }
   if (a === 'tab') { tab = v; q = ''; render(); return }
   if (a === 'listo') { abrirListo(); return }
+  if (a === 'recibirpar') { const p = cur.pares.find(x => x.id === id); await quienEnOrden('Recibir par'); p._recibiendo = true; keepScroll(); return }
+  if (a === 'cancelpar') { const p = cur.pares.find(x => x.id === id); p._recibiendo = false; keepScroll(); return }
+  if (a === 'okpar') {
+    const p = cur.pares.find(x => x.id === id);
+    await Promise.allSettled([...Object.values(p.f), ...p.novFotos].map(x => x._p));
+    const falta = ANTES.filter(([k]) => !ok(p.f[k])).map(([, l]) => l.toLowerCase());
+    if (falta.length || ((p.nota || '').trim() && !p.novFotos.some(ok))) { p._err = true; keepScroll(); toast(falta.length ? 'Falta foto: ' + falta.join(', ') : 'Falta la foto de la observación'); return }
+    p.pendiente = false; p._recibiendo = false; p._err = false; p.recibidoTarde = { por: cur._quien || sesion?.nombre || '', t: Date.now() };
+    // Si la orden ya estaba revisada, vuelve a "En lavado" para que este par pase por plantillas, lavado y revisión
+    const extra = cur.estado === 'revisado' ? { estado: 'proceso' } : {};
+    try { busy('Guardando…'); await persistCur(extra); Object.assign(cur, extra); busy(); keepScroll(); toast(extra.estado ? 'Par recibido ✓ — la orden volvió a "En lavado" para procesar este par' : 'Par recibido ✓ — ahora sigue con sus plantillas') } catch (e) { busy(); toast('No se pudo guardar: ' + motivoError(e)) }
+    return;
+  }
   if (a === 'salir') { salir(); return }
   if (a === 'diag') {
     if (!api.diagnostico) return toast('En modo demo no hay nada que revisar');
@@ -1011,7 +1063,19 @@ document.addEventListener('click', async ev => {
     view = 'new'; q = ''; render(); scrollTo(0, 0); guardarBorrador(); return;
   }
   if (a === 'open') { const r = cache.find(x => x.id === id); if (r) openRec(r); return }
-  if (a === 'findremote') { busy('Buscando…'); try { const rs = await api.find(folioDe(q)); busy(); if (rs.length) { rs.forEach(upsertCache); openRec(rs[0]) } else toast('No existe esa orden') } catch { busy(); toast('Sin conexión') } return }
+  if (a === 'findremote') {
+    busy('Buscando…');
+    try {
+      const [rs, vs] = await Promise.all([api.find(folioDe(q)), api.buscarVentas ? api.buscarVentas(q) : []]);
+      busy();
+      if (rs.length) { rs.forEach(upsertCache); openRec(rs[0]); return }
+      const fin = new Set(CONFIG.estadosFinales.map(x => x.toLowerCase()));
+      const nuevos = vs.filter(d => !d.anulada && !fin.has(String(d.estado || '').toLowerCase())).map(mapVenta).filter(v => v.pares > 0);
+      if (!nuevos.length) { toast(vs.length ? 'Ese pedido ya fue entregado, está anulado o no tiene zapatos' : 'No se encontró ese pedido en el sistema'); return }
+      nuevos.forEach(v => { if (!ventas.some(x => x.folio === v.folio)) ventas.push(v) }); renderList();
+    } catch (e) { console.error(e); busy(); toast('No se pudo buscar: ' + motivoError(e)) }
+    return;
+  }
   if (a === 'who') { draft.recibidoPor = v; ls.set('lyl-who', v); render(); return }
   if (a === 'addpar') { draft.pares.push(newPar()); guardarBorrador(); render(); setTimeout(() => scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' }), 50); return }
   if (a === 'delpar') { draft.pares = draft.pares.filter(p => p.id !== id); guardarBorrador(); render(); return }
@@ -1042,6 +1106,7 @@ document.addEventListener('input', ev => {
   const t = ev.target;
   if (t.matches('[data-q]')) { q = t.value; renderList(); return }
   if (t.dataset.f && draft) { draft[t.dataset.f] = t.value; guardarBorrador(); return }
+  if (t.dataset.tpf && view === 'detail') { const p = cur.pares.find(p => p.id === t.dataset.id); p[t.dataset.tpf] = t.value; return }
   if (t.dataset.dpf && view === 'detail') { const p = cur.pares.find(p => p.id === t.dataset.id); p[t.dataset.dpf] = t.value; p.porProd = cur._quien || p.porProd; clearTimeout(t._tm); t._tm = setTimeout(save, 800); return }
   if (t.dataset.xf && view === 'detail') { const [, x] = findX(t.dataset.id, t.dataset.x); x[t.dataset.xf] = t.value; clearTimeout(t._tm); t._tm = setTimeout(refreshSends, 250); return }
   if (t.dataset.pf && draft && t.type !== 'checkbox') { draft.pares.find(p => p.id === t.dataset.id)[t.dataset.pf] = t.value; guardarBorrador() }
@@ -1062,6 +1127,7 @@ document.addEventListener('change', ev => {
   }
   if (t.dataset.ck && view === 'detail' && !cur._quien) { t.checked = !t.checked; quienEnOrden('Confirmar tu código').then(n => { if (n) { t.checked = !t.checked; t.dispatchEvent(new Event('change', { bubbles: true })) } }); return }
   if (t.dataset.ck && view === 'detail') { cur.pares.find(p => p.id === t.dataset.id).check[t.dataset.ck] = t.checked; save(); if (cur._showErr) t.closest('.chk').classList.toggle('bad', !t.checked); return }
+  if (t.dataset.pf === 'pendiente' && draft) { draft.pares.find(p => p.id === t.dataset.id).pendiente = t.checked; guardarBorrador(); const y = scrollY; render(); scrollTo(0, y); return }
   if (t.dataset.pf === 'sinPlant' && draft) { draft.pares.find(p => p.id === t.dataset.id).sinPlant = t.checked; guardarBorrador(); const y = scrollY; render(); scrollTo(0, y); return }
   if (t.dataset.tile && t.files && t.files[0]) {
     const id = t.dataset.tile, info = tiles[id], file = t.files[0];
