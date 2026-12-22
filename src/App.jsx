@@ -30,6 +30,8 @@ import { useCollection } from "./hooks/useFirestore";
 import Campanas from "./Campanas";
 import { RevisionCierres, FaltantesCaja, DiferenciasCierreDia, puedeAceptarCierres, estadoCierresDia, contadoEfectivo, sobranteDe, sobranteJustificado, difFinalCierre, estaRegularizado } from "./CierresRevision";
 import { storage } from "./firebase";
+import { FacturarModal, ConfigSRI, useEmisorSRI } from "./FacturacionSRI";
+import { errorEmisor } from "./sriCalculo";
 import { ref as storageRef, uploadBytes, getDownloadURL } from "firebase/storage";
 
 
@@ -1105,9 +1107,14 @@ function TicketModal({venta,empleadas,onClose}){
 }
 
 // 🔔 Panel de notificaciones: restregados por confirmar y restregados ya autorizados con saldo pendiente de cobro
-function NotificacionesPanel({ventas,setVentas,upsertVenta,addAbono,clientes,maquinas,cargas,setCargas,upsertCarga,setMaquinas,upsertMaquina,pins,empleadas,sesion,esAdmin,soloLectura,onClose}){
+function NotificacionesPanel({ventas,setVentas,upsertVenta,addAbono,clientes,setClientes,upsertCliente,maquinas,cargas,setCargas,upsertCarga,setMaquinas,upsertMaquina,pins,empleadas,sesion,esAdmin,soloLectura,onClose}){
   const [pinForMaquina,setPinForMaquina]=useState(null); // {maquina, carga}
   const [verTodasSRI,setVerTodasSRI]=useState(false);
+  // 🧾 Factura electrónica: datos del negocio, ventana de emitir (folio) y configuración
+  const emisorSRI=useEmisorSRI();
+  const sriListo=!!emisorSRI&&!errorEmisor(emisorSRI);
+  const [facturarFolio,setFacturarFolio]=useState(null);
+  const [verConfigSRI,setVerConfigSRI]=useState(false);
   // 🧾 Solo la administradora o Nicole (encargada de facturar en el SRI) ven y manejan esta sección
   // 🧾 Solo la administradora o quien tenga el rol "Recepcionista" ven y manejan esta sección (ya no depende de un nombre fijo)
   const miEmpleadaSesion=(empleadas||[]).find(e=>normNombre(e.nombre)&&normNombre(e.nombre)===normNombre(sesion?.nombre))
@@ -1266,6 +1273,11 @@ function NotificacionesPanel({ventas,setVentas,upsertVenta,addAbono,clientes,maq
 
   return(
     <div style={{...S.ov,justifyContent:"flex-end",alignItems:"stretch",padding:0}}>
+      {verConfigSRI&&esAdmin&&<ConfigSRI emisor={emisorSRI} ventas={ventas} onClose={()=>setVerConfigSRI(false)}/>}
+      {facturarFolio&&sriListo&&(()=>{const vf=ventas.find(x=>x.folio===facturarFolio);if(!vf)return null;const cl=vf.clienteId?(clientes||[]).find(c=>c.id===vf.clienteId):null;return(
+        <FacturarModal venta={vf} cliente={cl} emisor={emisorSRI} sesion={sesion} telWa={telWa} onClose={()=>setFacturarFolio(null)}
+          guardarVenta={cambios=>guardarVentaFn(setVentas,upsertVenta,vf.folio,x=>({...x,...cambios}))}
+          guardarCliente={setClientes?cambios=>setClientes(prev=>{const next=prev.map(c=>c.id===cl?.id?{...c,...cambios}:c);const up=next.find(c=>c.id===cl?.id);if(up&&upsertCliente)upsertCliente({...up,_updatedAt:new Date().toISOString()});return next;}):null}/>);})()}
       <div style={{background:"#fff",width:"100%",maxWidth:420,height:"100%",overflowY:"auto",padding:18,boxShadow:"-8px 0 30px rgba(0,0,0,.2)"}}>
         <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:16}}>
           <div style={{fontFamily:"'Playfair Display',serif",fontSize:19,fontWeight:700,color:"#1a3c5e"}}>🔔 Notificaciones</div>
@@ -1282,6 +1294,9 @@ function NotificacionesPanel({ventas,setVentas,upsertVenta,addAbono,clientes,maq
               <div style={{fontSize:13,fontWeight:800,color:"#1565c0"}}>🧾 Facturación SRI</div>
               <button onClick={descargarReporteSRI} style={{background:"#1565c0",border:"none",color:"#fff",fontSize:11,fontWeight:700,cursor:"pointer",borderRadius:8,padding:"6px 10px"}}>⬇️ Descargar reporte completo</button>
             </div>
+            {emisorSRI!==undefined&&!sriListo&&<div style={{fontSize:12,color:"#b34700",background:"#fff3e0",borderRadius:8,padding:"8px 10px",marginBottom:8}}>La factura electrónica directa todavía no está configurada{esAdmin?".":" (la configura la administradora)."}</div>}
+            {sriListo&&emisorSRI.ambiente==="1"&&<div style={{fontSize:12,color:"#b34700",background:"#fff3e0",borderRadius:8,padding:"8px 10px",marginBottom:8}}>En ambiente de PRUEBAS: las facturas no son válidas y la orden sigue pendiente.</div>}
+            {esAdmin&&<button onClick={()=>setVerConfigSRI(true)} style={{...S.btnS,marginBottom:8,display:"block"}}>⚙️ Configurar facturación SRI</button>}
             <div style={{fontSize:12,color:"#1565c0",marginBottom:8}}>{pendientesFacturarSRI.length} orden(es) pagada(s) sin marcar como facturada todavía.</div>
             <button onClick={()=>setVerTodasSRI(!verTodasSRI)} style={{background:"none",border:"none",color:"#1565c0",fontSize:12,fontWeight:700,cursor:"pointer",textDecoration:"underline",padding:0}}>{verTodasSRI?"Ver solo pendientes":`Ver todas las pagadas (${ventas.filter(v=>!v.anulada&&pagada(v)).length})`}</button>
 
@@ -1289,10 +1304,14 @@ function NotificacionesPanel({ventas,setVentas,upsertVenta,addAbono,clientes,maq
               <div key={v.folio} style={{...S.vcard,borderLeft:`4px solid ${v.facturadoSRI?"#2e7d32":"#1565c0"}`,marginTop:10}}>
                 <div style={{fontWeight:700,fontSize:14}}>{v.clienteNombre}</div>
                 <div style={{fontSize:11,color:"#888"}}>{v.folio} · ${(v.total||0).toFixed(2)}{v.facturadoSRIPor?` · ${v.facturadoSRIPor}`:""}</div>
-                <label style={{display:"flex",alignItems:"center",gap:8,marginTop:8,cursor:"pointer"}}>
+                {v.facturaSRI&&<div style={{fontSize:11,color:v.facturaSRI.estado==="AUTORIZADO"?"#2e7d32":"#c62828",marginTop:4}}>Factura {v.facturaSRI.numero} · {v.facturaSRI.estado}</div>}
+                {sriListo&&emisorSRI.ambiente==="1"&&v.facturaSRIPrueba&&<div style={{fontSize:11,color:"#b34700",marginTop:4}}>Prueba {v.facturaSRIPrueba.numero} · {v.facturaSRIPrueba.estado}</div>}
+                {sriListo&&!soloLectura&&(v.facturaSRI||!v.facturadoSRI)&&<button onClick={()=>setFacturarFolio(v.folio)} style={{marginTop:8,width:"100%",padding:"9px",background:v.facturaSRI?.estado==="AUTORIZADO"?"#e8f5e9":"#1565c0",color:v.facturaSRI?.estado==="AUTORIZADO"?"#2e7d32":"#fff",border:"none",borderRadius:8,fontSize:13,fontWeight:700,cursor:"pointer"}}>{v.facturaSRI?.estado==="AUTORIZADO"?"🖨️ Ver / imprimir factura":"🧾 Emitir factura electrónica"}</button>}
+                {/* La casilla manual queda solo para lo facturado por fuera del sistema */}
+                {!v.facturaSRI&&<label style={{display:"flex",alignItems:"center",gap:8,marginTop:8,cursor:"pointer"}}>
                   <input type="checkbox" checked={!!v.facturadoSRI} onChange={()=>v.facturadoSRI?desmarcarFacturado(v):marcarFacturado(v)}/>
                   <span style={{fontSize:13,fontWeight:600,color:v.facturadoSRI?"#2e7d32":"#1a3c5e"}}>{v.facturadoSRI?"✅ Ya facturada":"Ya se facturó en el SRI"}</span>
-                </label>
+                </label>}
               </div>
             ))}
           </div>
@@ -4626,7 +4645,7 @@ function PantallaEmpleada({cajas=[],ventas,setVentas,clientes,setClientes,emplea
       {ticket&&<TicketModal venta={ticket} empleadas={empleadas} onClose={()=>{setCuponSugE(ticket);setTicket(null);}}/>}
       {/* CuponSugerido desactivado: reemplazado por el sistema automático de cupón de cliente nuevo */}
       {showSalidaEmp&&<SalidaCaja sesion={sesion} ventas={ventas} salidasCaja={salidasCaja||[]} setSalidasCaja={setSalidasCaja} onClose={()=>setShowSalidaEmp(false)} upsertSalida={upsertSalida}/>}
-      {showNotifs&&<NotificacionesPanel ventas={ventas} setVentas={setVentas} upsertVenta={upsertVenta} addAbono={addAbono} clientes={clientes} maquinas={maquinas} cargas={cargas} setCargas={setCargas} upsertCarga={upsertCarga} setMaquinas={setMaquinas} upsertMaquina={upsertMaquina} pins={pins} empleadas={empleadas} sesion={sesion} onClose={()=>setShowNotifs(false)}/>}
+      {showNotifs&&<NotificacionesPanel ventas={ventas} setVentas={setVentas} upsertVenta={upsertVenta} addAbono={addAbono} clientes={clientes} setClientes={setClientes} upsertCliente={upsertCliente} maquinas={maquinas} cargas={cargas} setCargas={setCargas} upsertCarga={upsertCarga} setMaquinas={setMaquinas} upsertMaquina={upsertMaquina} pins={pins} empleadas={empleadas} sesion={sesion} onClose={()=>setShowNotifs(false)}/>}
       {boletosParaImprimir&&<BoletosSorteoModal data={boletosParaImprimir} sorteos={sorteos||[]} onClose={()=>setBoletosParaImprimir(null)}/>}
     </div>
   );
@@ -12305,7 +12324,7 @@ const [showNotifsAdmin,setShowNotifsAdmin]=useState(false);
     {ticketV&&<TicketModal venta={ticketV} empleadas={empleadas} onClose={()=>{setCuponSug(ticketV);setTicketV(null);}}/>}
     {/* CuponSugerido desactivado: reemplazado por el sistema automático de cupón de cliente nuevo */}
     {showSalida&&<SalidaCaja sesion={sesion} ventas={ventas} salidasCaja={salidasCaja} setSalidasCaja={setSalidasCaja} onClose={()=>setShowSalida(false)} upsertSalida={upsertSalida}/>}
-    {showNotifsAdmin&&<NotificacionesPanel ventas={ventas} setVentas={setVentas} upsertVenta={upsertVenta} addAbono={addAbono} clientes={clientes} maquinas={maquinas} cargas={cargas} setCargas={setCargas} upsertCarga={upsertCarga} setMaquinas={setMaquinas} upsertMaquina={upsertMaquina} pins={pins} empleadas={empleadas} sesion={sesion} esAdmin={true} onClose={()=>setShowNotifsAdmin(false)}/>}
+    {showNotifsAdmin&&<NotificacionesPanel ventas={ventas} setVentas={setVentas} upsertVenta={upsertVenta} addAbono={addAbono} clientes={clientes} setClientes={setClientes} upsertCliente={upsertCliente} maquinas={maquinas} cargas={cargas} setCargas={setCargas} upsertCarga={upsertCarga} setMaquinas={setMaquinas} upsertMaquina={upsertMaquina} pins={pins} empleadas={empleadas} sesion={sesion} esAdmin={true} onClose={()=>setShowNotifsAdmin(false)}/>}
     {boletosParaImprimir&&<BoletosSorteoModal data={boletosParaImprimir} sorteos={sorteos} onClose={()=>setBoletosParaImprimir(null)}/>}
   </div>);
 }
