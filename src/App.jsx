@@ -62,6 +62,26 @@ const PAGOS = ["Efectivo","Transferencia Pichincha","Transferencia JEP","Tarjeta
 const PAGOS_GASTO=[...PAGOS,"Pendiente por pagar"]; // opciones de pago para gastos y compras (las ventas siguen usando PAGOS)
 const ACREEDORES=["Micaela","Natalia","Proveedor (crédito)","Otro"]; // a quién se le debe cuando queda pendiente
 const esTr = m => m && m.startsWith("Transferencia");
+// 🤖 Efectivo esperado de un turno (misma regla que el cierre manual): cobros de esa persona, de ese día,
+// desde la hora de su apertura hasta su siguiente apertura, menos sus salidas de caja de ese turno.
+const esperadoTurno=(ap,cajas,ventas,salidasCaja)=>{
+  const uid=ap.empleadaId;const dia=ap.dia;
+  const desde=ap.fecha?Date.parse(ap.fecha):null;
+  const sig=(cajas||[]).filter(c=>c.tipo==="apertura"&&!c.anulado&&String(c.empleadaId)===String(uid)&&(c.fecha||"")>(ap.fecha||"")).sort((a,b)=>(a.fecha||"").localeCompare(b.fecha||""))[0];
+  const hasta=sig?Date.parse(sig.fecha):null;
+  const fLoc=f=>{const dt=new Date(f);const off=dt.getTimezoneOffset();return new Date(dt.getTime()-off*60000).toISOString().split("T")[0];};
+  const abs=(ventas||[]).filter(v=>!v.anulada).flatMap(v=>(v.abonos||[]).filter(ab=>{
+    const mismo=ab.cobradoPorId!=null?String(ab.cobradoPorId)===String(uid):String(v.empleadaId)===String(uid);
+    const t=ab.fecha?Date.parse(ab.fecha):null;
+    return mismo&&ab.fecha&&fLoc(ab.fecha)===dia&&(desde==null||t>=desde)&&(hasta==null||t<hasta);
+  }));
+  const tsS=s=>{if(typeof s.id==="number")return s.id;const m=String(s.id||"").match(/\d{13}/);return m?parseInt(m[0]):null;};
+  const sal=(salidasCaja||[]).filter(s=>String(s.quienId)===String(uid)&&s.fecha===dia&&!s.eliminada&&(desde==null||tsS(s)==null||tsS(s)>=desde)&&(hasta==null||tsS(s)==null||tsS(s)<hasta));
+  const r2=n=>Math.round((n+Number.EPSILON)*100)/100;
+  const espEfBruto=r2(abs.filter(a=>a.metodo==="Efectivo").reduce((a,x)=>a+(x.monto||0),0));
+  const totSal=r2(sal.reduce((a,x)=>a+(x.monto||0),0));
+  return{espEfBruto,espEf:r2(espEfBruto-totSal),espTr:r2(abs.filter(a=>esTr(a.metodo)).reduce((a,x)=>a+(x.monto||0),0)),espTa:r2(abs.filter(a=>a.metodo==="Tarjeta").reduce((a,x)=>a+(x.monto||0),0)),totSal,nCobros:abs.length};
+};
 const INSUMOS_DEFAULT = [
   {id:1,nombre:"Detergente (kg)",stock:10,min:3,unidad:"kg"},
   {id:2,nombre:"Suavizante (L)",stock:5,min:2,unidad:"L"},
@@ -621,6 +641,13 @@ const revisadoV=v=>!!(v?.clasificacion&&!v.clasificacion._soloExtras);
 // 🧾 Extras (restregado / artículos) que aún esperan respuesta del cliente o no se han avisado
 const extrasPendientes=v=>(v?.clasificacion?.serviciosAdicionales||[]).filter(s=>!s.estado||s.estado==="pendiente_confirmar").length+(v?.clasificacion?.restregadoEstado==="pendiente_confirmar"?1:0);
 // 👟 Observaciones al recibir zapatos — por PAR: marca/descripción + qué le falta (cordones, plantillas) + otras observaciones
+// 📅 Suma días hábiles SIN contar el domingo (el local no atiende): ej. sábado + 2 = martes, viernes + 2 = lunes
+const sumarDiasSinDomingo=(desde,n)=>{const d=new Date(desde);d.setHours(12,0,0,0);let k=0;while(k<n){d.setDate(d.getDate()+1);if(d.getDay()!==0)k++;}return d;};
+const fechaInputDe=d=>{const off=d.getTimezoneOffset();return new Date(d.getTime()-off*60000).toISOString().split("T")[0];};
+const DIAS_SEM=["domingo","lunes","martes","miércoles","jueves","viernes","sábado"];
+const diaSemanaDe=ymd=>{if(!ymd)return"";const [y,m,d]=ymd.split("-").map(Number);return DIAS_SEM[new Date(y,m-1,d).getDay()];};
+// 💵 Roles de pago del mes que faltan guardar (para el aviso de fin de mes)
+const rolesPendientesMes=(empleadas,rolesPago,mes)=>(empleadas||[]).filter(e=>e.activa&&e.recibeSueldo!==false&&(!e.fechaIngreso||e.fechaIngreso<=mes+"-31")&&!(rolesPago||[]).some(r=>String(r.empleadaId)===String(e.id)&&r.mes===mes));
 const esZapatoItemLbl=lbl=>/ZAPATO|PAR(?:ES)?\b|TENIS|CALZADO|BOTAS?\b|SANDALIA|ZAPATILLA|MOCAS[IÍ]N|SNEAKER|TAC[OÓ]N/i.test(lbl||"");
 const OBS_Z_VACIA={pares:[]};
 const PAR_Z_VACIO={marca:"",sinCordones:false,sinPlantillas:false,otros:""};
@@ -4959,7 +4986,9 @@ function NuevaVenta({ventas,setVentas,clientes,setClientes,empleadas,setTicket,s
     ||null; // 🔒 si no hay coincidencia segura por nombre, NO adivinar por ID (eso causaba el bug de mostrar a la persona equivocada)
   const [empId,setEmpId]=useState(empDef?.id||empleadas[0]?.id||null);
   const [items,setItems]=useState([{servId:servicios[0]?.id,piezas:1,custom:false,esProducto:false,productoId:null,lC:"",pC:""}]);
-  const [entrega,setEntrega]=useState((()=>{const off=man.getTimezoneOffset();const l=new Date(man.getTime()-off*60000);return l.toISOString().split("T")[0];})());
+  const [entrega,setEntregaRaw]=useState(()=>fechaInputDe(sumarDiasSinDomingo(new Date(),1)));
+  const [entregaManual,setEntregaManual]=useState(false); // si la colaboradora cambió la fecha a mano, no se recalcula sola
+  const setEntrega=f=>{setEntregaManual(true);setEntregaRaw(f);};
   const [notas,setNotas]=useState("");const [err,setErr]=useState("");
   const [tPago,setTPago]=useState("completo");const [metodo,setMetodo]=useState("Efectivo");const [abono,setAbono]=useState("");
   const [waVenta,setWaVenta]=useState(null);
@@ -5137,7 +5166,11 @@ function NuevaVenta({ventas,setVentas,clientes,setClientes,empleadas,setTicket,s
   useEffect(()=>{if(promosPagoCompleto.length>0&&tPago!=="completo"&&!excepcion)setTPago("completo");},[promosPagoCompleto.length,tPago,excepcion]);
   useEffect(()=>{if(promosPagoCompleto.length===0&&excepcion)setExcepcion(null);},[promosPagoCompleto.length,excepcion]);
   useEffect(()=>{if(tPago!=="completo"&&sinPrendas)setSinPrendas(false);},[tPago,sinPrendas]);
-  const reg=(saltarPromos=false)=>{
+  // 👟 Por defecto: si la orden tiene zapatos → entrega en 48 h (2 días sin contar domingo); si no → 1 día (sin domingo)
+  const itemsConZapatos=items.some(it=>{if(it.esProducto)return false;const lbl=it.custom?it.lC:(servicios.find(s=>s.id===it.servId)?.label||"");return esZapatoItemLbl(lbl);});
+  useEffect(()=>{if(entregaManual)return;setEntregaRaw(fechaInputDe(sumarDiasSinDomingo(new Date(),itemsConZapatos?2:1)));},[itemsConZapatos,entregaManual]);
+  const [verConfirmar,setVerConfirmar]=useState(false); // ✅ ventana final: forma de pago + fecha de entrega
+  const reg=(saltarPromos=false,confirmado=false)=>{
     // 🎁 Antes de cerrar la venta: recordar las promos del día (1 vez por venta)
     if(!saltarPromos&&!promoOfrecida&&promosDeHoy(promos,servicios).length>0){
       setPromoOfrecida(true);setShowPromos(true);return;
@@ -5155,6 +5188,8 @@ function NuevaVenta({ventas,setVentas,clientes,setClientes,empleadas,setTicket,s
     // 🖤 Promos marcadas "solo pago completo" (ej. Black Friday): sin abonos ni pago al retirar
     if(promosPagoCompleto.length>0&&tPago!=="completo"&&!excepcion){setErr(`La promo "${promosPagoCompleto[0].titulo}" solo se factura con PAGO COMPLETO. No se aceptan abonos ni pago al retirar.`);setTPago("completo");return;}
     if(tPago==="abono"){const m=parseFloat(abono);if(!m||m<=0||m>=total){setErr("El abono debe ser mayor a 0 y menor al total");return;}}
+    // ✅ Último paso antes de facturar: revisar forma de pago y fecha de entrega
+    if(!confirmado){setErr("");setVerConfirmar(true);return;}
     if(cupApl){ // 🎟️ revalidación final del cupón
       const cup=cupones.find(c=>c.id===cupApl.id);
       if(!cup||cup.estado==="usado"){setErr("El cupón ya no está disponible — quítalo para continuar");return;}
@@ -5259,7 +5294,7 @@ function NuevaVenta({ventas,setVentas,clientes,setClientes,empleadas,setTicket,s
     setCQ("");setCId(null);setNC({nombre:"",tel:"",cedula:"",email:"",rfc:"",direccion:"",nacimiento:""});setRecordatorioVisto(false);setRecordatorio(null);setDescCumple(false);setImpulsos([]);setCupApl(null);setCupInput("");setCupErr("");
     setTienePrendaMancha(null);setObsPrendaMancha("");setObsZapatos(OBS_Z_VACIA);setBoletoResena(false);setProtocoloCumplido(true);
     setItems([{servId:servicios[0]?.id,piezas:1,custom:false,esProducto:false,productoId:null,lC:"",pC:""}]);
-    setNotas("");setErr("");setAbono("");setTPago("completo");setSinPrendas(false);setExcepcion(null);setExcMot("");
+    setNotas("");setErr("");setAbono("");setTPago("completo");setEntregaManual(false);setSinPrendas(false);setExcepcion(null);setExcMot("");
   };
   const confirmarWaRecibido=info=>{
     const v2={...waVenta,msgRecibido:info};
@@ -5568,6 +5603,44 @@ function NuevaVenta({ventas,setVentas,clientes,setClientes,empleadas,setTicket,s
       </div>
       </div>
       {recordatorio&&<RecordatorioCliente nombre={recordatorio} sorteos={sorteos} promos={promos} servicios={servicios} productos={productos} onCerrar={()=>setRecordatorio(null)}/>}
+      {verConfirmar&&(()=>{
+        const ICP={"Efectivo":{i:"💵",c:"#2e7d32",bg:"#e8f5e9"},"Transferencia Pichincha":{i:"🏦",c:"#b8860b",bg:"#fff8e1"},"Transferencia JEP":{i:"🏦",c:"#00796b",bg:"#e0f2f1"},"Tarjeta":{i:"💳",c:"#1565c0",bg:"#e3f2fd"}};
+        const ic=ICP[metodo]||{i:"💰",c:"#1a3c5e",bg:"#f0f4f8"};
+        const bruto=calcT();const cumpleOk=(mC==="buscar"&&clientes.find(c=>c.id===cId&&puedeUsarDescCumple(c)))||(mC==="nuevo"&&!!cicloCumpleVigente(nC.nacimiento));
+        const tot=+(bruto-(cumpleOk&&descCumple?+(bruto*DESC_CUMPLE).toFixed(2):0)).toFixed(2);
+        const montoP=tPago==="abono"?(parseFloat(abono)||0):tPago==="retiro"?0:tot;
+        const hoyYmd=fechaInputDe(new Date());
+        return(
+        <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,.55)",zIndex:1000,display:"flex",alignItems:"center",justifyContent:"center",padding:16}}>
+          <div style={{background:"#fff",borderRadius:16,padding:18,width:"100%",maxWidth:400,maxHeight:"92vh",overflowY:"auto"}}>
+            <div style={{fontSize:15,fontWeight:800,color:"#1a3c5e",textAlign:"center",marginBottom:10}}>✅ Revisa antes de facturar</div>
+            {tPago==="retiro"?(
+              <div style={{background:"#fff8e1",border:"2px solid #f59e0b",borderRadius:12,padding:12,textAlign:"center",marginBottom:12}}>
+                <div style={{fontSize:30}}>⏳</div><div style={{fontWeight:800,color:"#8a5a00"}}>Paga al retirar</div><div style={{fontSize:20,fontWeight:900,color:"#1a3c5e"}}>${tot.toFixed(2)}</div>
+              </div>
+            ):(<>
+              <div style={{fontSize:12,fontWeight:700,color:"#555",marginBottom:4}}>💳 Forma de pago</div>
+              <div style={{background:ic.bg,border:`2px solid ${ic.c}`,borderRadius:12,padding:"10px 8px",textAlign:"center",marginBottom:8}}>
+                <div style={{fontSize:34,lineHeight:1}}>{ic.i}</div>
+                <div style={{fontSize:16,fontWeight:800,color:ic.c,marginTop:4}}>{metodo}</div>
+                <div style={{fontSize:22,fontWeight:900,color:"#1a3c5e"}}>${montoP.toFixed(2)}</div>
+                <div style={{fontSize:11,color:"#666"}}>{tPago==="abono"?`Abono · queda debiendo $${(tot-montoP).toFixed(2)}`:"Pago completo"}</div>
+              </div>
+              <div style={{fontSize:11,color:"#888",marginBottom:4}}>¿Es otra? Tócala para cambiar:</div>
+              <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:6,marginBottom:12}}>
+                {PAGOS.map(p=>{const x=ICP[p]||{i:"💰",c:"#1a3c5e",bg:"#f0f4f8"};const sel=p===metodo;return(
+                  <button key={p} onClick={()=>setMetodo(p)} style={{border:`2px solid ${sel?x.c:"#e0e0e0"}`,background:sel?x.bg:"#fff",borderRadius:10,padding:"6px 4px",cursor:"pointer",fontSize:12,fontWeight:sel?800:600,color:sel?x.c:"#555"}}><span style={{fontSize:18}}>{x.i}</span> {p}</button>);})}
+              </div>
+            </>)}
+            {!sinPrendas&&<>
+              <div style={{fontSize:12,fontWeight:700,color:"#555",marginBottom:4}}>📅 Fecha de entrega {itemsConZapatos&&!entregaManual?<span style={{fontWeight:400,color:"#7c3aed"}}>(zapatos: 48 h sin contar domingo)</span>:null}</div>
+              <input type="date" min={hoyYmd} style={S.inp} value={entrega} onChange={e=>setEntrega(e.target.value)}/>
+              <div style={{fontSize:13,fontWeight:700,color:diaSemanaDe(entrega)==="domingo"?"#c62828":"#1a3c5e",marginTop:4,textTransform:"capitalize"}}>{diaSemanaDe(entrega)} {entrega?entrega.split("-").reverse().join("/"):""}{diaSemanaDe(entrega)==="domingo"?" ⚠️ es domingo, el local está cerrado":""}</div>
+            </>}
+            <button style={{...S.btnP,width:"100%",marginTop:14}} onClick={()=>{if(!sinPrendas&&!entrega){alert("Elige la fecha de entrega");return;}setVerConfirmar(false);reg(true,true);}}>✅ Confirmar y facturar</button>
+            <button style={{...S.btnC,width:"100%",marginTop:8}} onClick={()=>setVerConfirmar(false)}>← Volver a la venta</button>
+          </div>
+        </div>);})()}
       {showPromos&&!waVenta&&<PromosDelDia promos={promos} servicios={servicios} onAgregar={agregarPromo} onCerrar={()=>{setShowPromos(false);reg(true);}}/>}
       {segundaPromoActiva&&<SegundaUnidadPicker promo={segundaPromoActiva} servicios={servicios} onElegir={elegirSegundaUnidad} onCancelar={()=>{if(segundaPromoActiva?.deCupon)setCupApl(null);setSegundaPromoActiva(null);}}/>}
       {waVenta&&<WhatsAppObligatorio venta={waVenta} tipo="recibido" onConfirm={confirmarWaRecibido}/>}
@@ -8997,6 +9070,7 @@ function RolesDePago({empleadas,setEmpleadas,upsertEmpleada,ventas,rolesPago,set
 
   // 🖨️ Rol de pago individual, listo para imprimir y firmar
   const imprimirRol=e=>{
+    if(!rolDe(e.id,mes))guardarHoras(e); // 💵 imprimir = rol realizado (quita el aviso de fin de mes)
     const r=calcularRol(e,mes);
     const [yy,mm]=mes.split("-").map(Number);
     const MESES_ES=["ENERO","FEBRERO","MARZO","ABRIL","MAYO","JUNIO","JULIO","AGOSTO","SEPTIEMBRE","OCTUBRE","NOVIEMBRE","DICIEMBRE"];
@@ -9018,6 +9092,7 @@ function RolesDePago({empleadas,setEmpleadas,upsertEmpleada,ventas,rolesPago,set
       filas+=`<tr class="f"><td class="l">${a?a[0]:""}</td><td>${a?mon(a[1]):""}</td><td class="l">${b?b[0]:""}</td><td>${b?mon(b[1]):""}</td></tr>`;
     }
     const w=window.open("","_blank","width=800,height=1000");
+    if(!w){alert("El navegador bloqueó la ventana del rol.\nPermite las ventanas emergentes (pop-ups) para lavalyisto.vercel.app y vuelve a tocar Imprimir.");return;}
     if(!w)return;
     const html=`<html><head><meta charset="UTF-8"><title>Rol de pagos</title><style>
       @page{size:A4 portrait;margin:14mm}
@@ -9058,7 +9133,14 @@ function RolesDePago({empleadas,setEmpleadas,upsertEmpleada,ventas,rolesPago,set
     <div style={{...S.alrt,background:"#e8f5fd",color:"#1565c0",fontSize:12,marginBottom:14}}>☁️ Tasas vigentes Ecuador 2026 — IESS personal 9.45%, IESS patronal 11.15%, Fondo de Reserva 8.33% (solo tras 1 año trabajando). Décimos y vacaciones se muestran como provisión mensual; los décimos se pagan en fecha única (24 dic el tercero, 15 ago el cuarto — régimen Sierra).</div>
 
     <Card title="📅 Mes">
-      <input type="month" style={S.inp} value={mes} onChange={e=>setMes(e.target.value)}/>
+      {(()=>{const mover=d=>{const [y,m]=mes.split("-").map(Number);setMes(mesK(new Date(y,m-1+d,1)));};
+        const [yy,mm]=mes.split("-").map(Number);const NM=["Enero","Febrero","Marzo","Abril","Mayo","Junio","Julio","Agosto","Septiembre","Octubre","Noviembre","Diciembre"];
+        return(<div style={{display:"flex",alignItems:"center",gap:8}}>
+          <button style={{...S.btnS,fontSize:18,padding:"6px 14px"}} onClick={()=>mover(-1)}>‹</button>
+          <div style={{flex:1,textAlign:"center",fontWeight:800,fontSize:16,color:"#1a3c5e"}}>{NM[mm-1]} {yy}</div>
+          <button style={{...S.btnS,fontSize:18,padding:"6px 14px"}} onClick={()=>mover(1)}>›</button>
+        </div>);})()}
+      <div style={{fontSize:11,color:"#888",marginTop:4,textAlign:"center"}}>Usa ‹ › para ver e imprimir roles de meses anteriores</div>
     </Card>
 
     <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginBottom:16}}>
@@ -9074,6 +9156,20 @@ function RolesDePago({empleadas,setEmpleadas,upsertEmpleada,ventas,rolesPago,set
     </Card>
 
     <button style={{...S.btnP,width:"100%",marginBottom:16}} onClick={exportarCSV}>📥 Descargar rol de pagos del mes (CSV)</button>
+    {(()=>{
+      // 👤 Ex colaboradoras: ya no están activas, pero trabajaron en este mes → se puede imprimir su rol
+      const [yy,mm]=mes.split("-").map(Number);const finMes=mes+"-"+String(new Date(yy,mm,0).getDate()).padStart(2,"0");
+      const ex=(empleadas||[]).filter(e=>!e.activa&&e.recibeSueldo!==false&&e.fechaIngreso&&e.fechaIngreso<=finMes);
+      if(ex.length===0)return null;
+      return(<Card title={"👤 Ex colaboradoras — imprimir rol de este mes ("+ex.length+")"}>
+        <div style={{fontSize:11,color:"#888",marginBottom:6}}>Ya no están activas. Aquí puedes imprimir su rol de los meses que trabajaron.</div>
+        {ex.map(e=>{const r=calcularRol(e,mes);return(
+          <div key={e.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,padding:"6px 0",borderBottom:"1px solid #f0f4f8",fontSize:13}}>
+            <div>{e.nombreCompleto||e.nombre}<div style={{fontSize:11,color:"#888"}}>Neto ${r.netoAPagar.toFixed(2)} · {r.diasTrabajados} días{rolDe(e.id,mes)?"":" · (sin datos guardados ese mes)"}</div></div>
+            <button style={{...S.btnS,fontSize:12}} onClick={()=>imprimirRol(e)}>🖨️ Imprimir</button>
+          </div>);})}
+      </Card>);
+    })()}
 
     {activas.map(e=>{
       const r=calcularRol(e,mes);
@@ -11804,7 +11900,7 @@ function AppContent({sesion,onLogout}){
   const [vista,setVistaRaw]=useState(()=>{try{return localStorage.getItem(VK)||null;}catch{return null;}}); // 🏭 null | "facturacion" | "produccion" | "tareas" — elegido en SelectorVista
   const setVista=v=>{try{if(v)localStorage.setItem(VK,v);else localStorage.removeItem(VK);}catch{}setVistaRaw(v);};
   const [tab,setTab]=useState("ventas");
-  const { data: ventas, setData: setVentas, upsert: upsertVenta } = useCollection("ventas", KEYS.ventas, []);
+  const { data: ventas, setData: setVentas, upsert: upsertVenta, nube: nubeVentas } = useCollection("ventas", KEYS.ventas, []);
 const { data: clientes, setData: setClientes, upsert: upsertCliente } = useCollection("clientes", KEYS.clientes, []);
 const { data: empleadas, setData: setEmpleadas, upsert: upsertEmpleada } = useCollection("empleadas", KEYS.empleadas, EMPLEADAS_DEFAULT);
 const { data: inventario, setData: setInventario, upsert: upsertInventario } = useCollection("inventario", KEYS.inventario, INSUMOS_DEFAULT);
@@ -11840,8 +11936,35 @@ const [boletosParaImprimir,setBoletosParaImprimir]=useState(null); // {boletos:[
 const { data: servicios, setData: setServicios, upsert: upsertServicio } = useCollection("servicios", KEYS.servicios, SERVICIOS_DEFAULT);
 const { data: gastos, setData: setGastos, upsert: upsertGasto } = useCollection("gastos", "ll_gastos", []);
 const { data: depositos, setData: setDepositos, upsert: upsertDeposito } = useCollection("depositos", "ll_depositos", []);
-const { data: salidasCaja, setData: setSalidasCaja, upsert: upsertSalida } = useCollection("salidasCaja", "ll_salidas_caja", []);
+const { data: salidasCaja, setData: setSalidasCaja, upsert: upsertSalida, nube: nubeSalidas } = useCollection("salidasCaja", "ll_salidas_caja", []);
 const { data: cajas, upsert: upsertCaja, nube } = useCollection("cajas", "ll_cajas", []);
+// 🤖🌙 CIERRE AUTOMÁTICO DE MEDIANOCHE: si una caja de un día anterior quedó abierta, se cierra sola
+// "cuadrando" (contado = esperado del sistema). Se hace apenas cualquier equipo abre el sistema después de
+// las 00:00, y SOLO con los datos ya sincronizados con la nube (para no duplicar un cierre hecho en otro equipo).
+// El id es fijo por apertura → aunque dos equipos lo hagan a la vez, queda UN solo cierre.
+useEffect(()=>{
+  if(!nube||!nubeVentas||!nubeSalidas||!upsertCaja)return;
+  const correr=()=>{
+    const hoyL=fechaHoyLocal();
+    const lim=Date.now()-3*864e5; // solo cajas de los últimos 3 días
+    (cajas||[]).filter(a=>a.tipo==="apertura"&&!a.anulado&&a.dia&&a.dia<hoyL&&a.fecha&&Date.parse(a.fecha)>=lim).forEach(ap=>{
+      const yaTiene=(cajas||[]).some(c=>c.tipo==="cierre"&&(c.aperturaId===ap.id||(!c.aperturaId&&String(c.empleadaId)===String(ap.empleadaId)&&c.dia===ap.dia&&(c.fecha||"")>(ap.fecha||""))));
+      if(yaTiene)return; // ya tiene cierre (o uno rechazado que la colaboradora debe rehacer)
+      const e=esperadoTurno(ap,cajas,ventas,salidasCaja);
+      const fd=ap.fondo!=null?Number(ap.fondo):20;
+      const nombre=ap.empleadaNombre||(empleadas||[]).find(x=>String(x.id)===String(ap.empleadaId))?.nombre||"";
+      const d={id:"ci_auto_"+ap.id,tipo:"cierre",dia:ap.dia,empleadaId:ap.empleadaId,fecha:new Date().toISOString(),emp:nombre,bills:{},coins:{},
+        totEf:Math.round((e.espEf+fd)*100)/100,fd,efN:e.espEf,tPic:0,tJep:0,totTr:e.espTr,totTa:e.espTa,dEf:0,dTr:0,dTa:0,dTot:0,soloEfectivo:true,
+        aperturaId:ap.id,desdeApertura:ap.fecha,difTipo:"cuadra",estadoRevision:"pendiente",espEf:e.espEf,espEfBruto:e.espEfBruto,totMisSalidas:e.totSal,
+        automatico:true,cierreMedianoche:true,tardio:true,notaAuto:"🤖 Cierre automático de medianoche: no se cerró caja y se cuadró con lo que marcaba el sistema."};
+      upsertCaja(d);
+      try{localStorage.setItem("ll_ap_cerrada_"+ap.id,"1");}catch{}
+    });
+  };
+  correr();
+  const t=setInterval(correr,60000); // si la app queda abierta pasada la medianoche
+  return()=>clearInterval(t);
+},[nube,nubeVentas,nubeSalidas,cajas,ventas,salidasCaja]);
   // 🔧 Si la apertura guardada en este equipo ya tiene su cierre en la nube (hecho aquí o en otro equipo), la caja está CERRADA
   useEffect(()=>{
     if(!cajaOk||esperandoApertura)return;
@@ -12134,6 +12257,22 @@ const [showNotifsAdmin,setShowNotifsAdmin]=useState(false);
       </button>))}
     </div>
     <div style={S.content}>
+      {esAdmin&&(()=>{
+        // 💵 Aviso de fin de mes: desde el día 25 hasta el 5 del mes siguiente, si falta guardar el rol de alguna colaboradora
+        const hoy=new Date();const dia=hoy.getDate();
+        let mesR=null;
+        if(dia>=25)mesR=mesK(hoy);else if(dia<=5)mesR=mesK(new Date(hoy.getFullYear(),hoy.getMonth()-1,1));
+        if(!mesR)return null;
+        const pend=rolesPendientesMes(empleadas,rolesPago,mesR);
+        if(pend.length===0)return null;
+        const ultimo=new Date(hoy.getFullYear(),hoy.getMonth()+1,0).getDate();
+        const faltan=dia>=25?ultimo-dia:0;
+        return(<div style={{background:"#fff3e0",border:"1.5px solid #fb8c00",color:"#e65100",borderRadius:12,padding:"10px 14px",marginBottom:12,fontSize:13}}>
+          <div style={{fontWeight:800}}>💵 Pendiente: realizar el rol de pagos de {mesR} {dia>=25?(faltan===0?"(hoy termina el mes)":`(faltan ${faltan} día${faltan===1?"":"s"} para fin de mes)`):"(mes anterior)"}</div>
+          <div style={{fontSize:12,marginTop:2}}>Falta: {pend.map(e=>e.nombre).join(", ")}</div>
+          {tab!=="rolesPago"&&<button style={{...S.btnS,marginTop:6,fontSize:12,background:"#fb8c00",color:"#fff"}} onClick={()=>setTab("rolesPago")}>Ir a Roles de Pago →</button>}
+        </div>);
+      })()}
       {tab==="ventas"&&<NuevaVenta ventas={ventas} setVentas={setVentas} clientes={clientes} setClientes={setClientes} empleadas={empleadas} setTicket={setTicketV} servicios={serviciosActivos} sesion={sesion} upsertVenta={upsertVenta} upsertCliente={upsertCliente} cupones={cupones} setCupones={setCupones} upsertCupon={upsertCupon} cuponNuevoConfig={cuponNuevoConfig} setCuponNuevoConfig={setCuponNuevoConfig} upsertCuponNuevoConfig={upsertCuponNuevoConfig} promos={promos} productos={productos} setProductos={setProductos} upsertProducto={upsertProducto} setKardexProductos={setKardexProductos} upsertKardexProducto={upsertKardexProducto} sorteos={sorteos} setSorteos={setSorteos} upsertSorteo={upsertSorteo} setBoletosSorteo={setBoletosSorteo} upsertBoletoSorteo={upsertBoletoSorteo} onBoletosGenerados={setBoletosParaImprimir}/>}
       {tab==="historial"&&<Historial ventas={ventas} setVentas={setVentas} empleadas={empleadas} setTicket={setTicketV} addAbono={addAbono} esAdmin={esAdmin} upsertVenta={upsertVenta} sesion={sesion} productos={productos} setProductos={setProductos} upsertProducto={upsertProducto} setKardexProductos={setKardexProductos} upsertKardexProducto={upsertKardexProducto} setQuejas={setQuejas} upsertQueja={upsertQueja}/>}
       {tab==="pendientes"&&<Pendientes ventas={ventas} empleadas={empleadas} setTicket={setTicketV} addAbono={addAbono} setVentas={setVentas} upsertVenta={upsertVenta}/>}
@@ -12295,6 +12434,21 @@ function ResumenDia({ventas,empleadas,salidasCaja,cajas=[],bloquear=false,esAdmi
   const conSobrante=estCierres.cierres.filter(c=>sobranteDe(c)>0.004);
   // ⚖️ Regularizar diferencia (SOLO administradora): dejar el cierre como cuadrado ($0) o cambiar el valor del faltante/sobrante
   const conDiferencia=estCierres.cierres.filter(c=>Math.abs(c.dEf||0)>0.004||estaRegularizado(c));
+  // 🔁 Cierres RECHAZADOS de este día que todavía no se rehicieron → la administradora puede rehacerlos y cuadrarlos
+  const rechazadosDia=(cajas||[]).filter(c=>c.tipo==="cierre"&&c.anulado&&c.rehacer&&!c.reemplazadoPor&&c.dia===fechaSel);
+  const rehacerCuadrado=c=>{
+    if(!esAdmin||!upsertCaja)return;
+    const esp=c.espEf!=null?Number(c.espEf):Math.round(((Number(c.efN)||0)-(Number(c.dEf)||0))*100)/100;
+    const nota=window.prompt(`Rehacer el cierre de ${c.emp} y dejarlo CUADRADO.\nContado anterior: $${(Number(c.efN)||0).toFixed(2)} · Esperado por el sistema: $${esp.toFixed(2)}\n\nMotivo (obligatorio):`);
+    if(nota==null)return;if(!nota.trim()){alert("Escribe el motivo");return;}
+    const ahora=new Date().toISOString();
+    const nuevo={...c,id:"ci_rehecho_"+c.id,fecha:ahora,anulado:null,rehacer:null,reemplazadoPor:null,anuladoPor:null,anuladoEn:null,
+      efN:esp,totEf:Math.round((esp+(Number(c.fd)||0))*100)/100,dEf:0,dTot:0,difTipo:"cuadra",regularizacion:null,faltanteJustificadoAdmin:null,sobranteRegularizado:null,
+      rehechoPorAdmin:{por:sesion?.nombre||"Administración",fecha:ahora,nota:nota.trim(),contadoAnterior:Number(c.efN)||0,cierreAnterior:c.id},
+      estadoRevision:"aceptado",revision:{estado:"aceptado",por:sesion?.nombre||"Administración",fecha:ahora,motivo:"Rehecho y cuadrado por administración"}};
+    upsertCaja(nuevo);
+    upsertCaja({...c,reemplazadoPor:nuevo.id});
+  };
   const regularizar=c=>{
     if(!esAdmin||!upsertCaja)return;
     const orig=Number(c.dEf)||0;
@@ -12505,6 +12659,16 @@ function ResumenDia({ventas,empleadas,salidasCaja,cajas=[],bloquear=false,esAdmi
         ))}
       </Card>
 
+      {esAdmin&&upsertCaja&&rechazadosDia.length>0&&(
+        <Card title="🔁 Cierres rechazados — rehacer y cuadrar (solo administración)">
+          <div style={{fontSize:11,color:"#666",marginBottom:6}}>La colaboradora debe volver a hacerlos al entrar. Si prefieres, rehazlo tú aquí: queda cuadrado con lo que marca el sistema y aceptado.</div>
+          {rechazadosDia.map(c=>{const esp=c.espEf!=null?Number(c.espEf):((Number(c.efN)||0)-(Number(c.dEf)||0));return(
+            <div key={c.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,padding:"6px 0",borderBottom:"1px solid #f0f4f8",fontSize:13,flexWrap:"wrap"}}>
+              <div>{c.emp}<div style={{fontSize:11,color:"#888"}}>Contó ${(Number(c.efN)||0).toFixed(2)} · sistema ${esp.toFixed(2)}{c.revision?.motivo?` · Motivo rechazo: ${c.revision.motivo}`:""}</div></div>
+              <button style={{...S.btnS,fontSize:11,padding:"5px 10px",background:"#1565c0",color:"#fff"}} onClick={()=>rehacerCuadrado(c)}>🔁 Rehacer y cuadrar</button>
+            </div>);})}
+        </Card>
+      )}
       {esAdmin&&upsertCaja&&conDiferencia.length>0&&(
         <Card title="⚖️ Regularizar diferencias de caja (solo administración)">
           <div style={{fontSize:11,color:"#666",marginBottom:6}}>Deja el cierre como cuadrado ($0) o cambia el valor del faltante/sobrante. El resumen, los descuentos y lo que ven las colaboradoras usan el valor regularizado.</div>
