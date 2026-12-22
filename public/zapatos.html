@@ -268,6 +268,7 @@ async function firebaseBackend(cfg) {
     save: rec => F.setDoc(F.doc(col, rec.id), rec),
     update: (id, data) => F.updateDoc(F.doc(col, id), data),
     recent: async () => (await F.getDocs(F.query(col, F.orderBy('fecha', 'desc'), F.limit(100)))).docs.map(d => d.data()).filter(r => r && Array.isArray(r.pares)),
+    desde: async cut => (await F.getDocs(F.query(col, F.where('fecha', '>=', cut), F.orderBy('fecha', 'desc')))).docs.map(d => d.data()).filter(r => r && Array.isArray(r.pares)),
     colaboradoras: async () => {
       const [p, u] = await Promise.all([F.getDocs(F.collection(db, CONFIG.pins)), F.getDocs(F.collection(db, CONFIG.usuarios)).catch(() => null)]);
       const users = new Map();
@@ -326,6 +327,7 @@ function demoBackend() {
     upload: async (id, p, s, full, thumb) => ({ url: await toData(full), thumb: await toData(thumb) }),
     save: put,
     update: (id, data) => put({ ...(mem.get(id) || {}), ...data }),
+    desde: async cut => [...mem.values()].filter(r => r.fecha >= cut),
     recent: async () => { try { const all = await tx('readonly', s => s.getAll()); (all || []).forEach(r => mem.set(r.id, r)) } catch { } return [...mem.values()].sort((a, b) => b.fecha - a.fecha).slice(0, 60) },
     find: async t => [...mem.values()].filter(r => r.orden === t),
     buscarVentas: async t => DEMO_VENTAS.filter(v => v.folio === folioDe(t) || v.clienteNombre.startsWith(String(t).toUpperCase())),
@@ -499,6 +501,17 @@ const folioDe = s => { s = String(s || '').trim().toUpperCase(); return /^LL-/.t
 const ventaDe = r => r.ventaId ? ventas.find(v => v.folio === r.ventaId) : null;
 const visibles = () => cache.filter(r => !r.ventaId || !ventasOK || ventaDe(r));   // entregado en el sistema → desaparece
 const desdeMs = new Date(CONFIG.desdeFecha + 'T00:00:00').getTime();
+// Órdenes entregadas en los últimos 30 días (ya no están activas en el sistema)
+const corte30 = () => Date.now() - 30 * 864e5;
+const esEntregada = r => normEstado(r.estado) === 'entregado' || (!!r.ventaId && ventasOK && !ventaDe(r));
+const entregadas = () => cache.filter(r => r.fecha >= corte30() && esEntregada(r)).sort((a, b) => b.fecha - a.fecha);
+let entregadasOK = false;
+async function cargarEntregadas() {
+  if (entregadasOK || !api.desde) return;
+  busy('Cargando entregadas…');
+  try { (await api.desde(corte30())).forEach(upsertCache); entregadasOK = true } catch (e) { console.error(e); toast('No se pudieron cargar: ' + motivoError(e)) }
+  busy();
+}
 const porRecibir = () => ventas.filter(v => !cache.some(r => r.ventaId === v.folio) && ['recibido', 'porrecibir', 'proceso'].includes(String(v.estado || 'recibido').toLowerCase()) && Date.parse(v.fecha || 0) >= desdeMs);
 // Al buscar: cualquier pedido activo con zapatos que aún no tiene fotos (sin filtro de fecha ni estado)
 const sinFotosAun = () => ventas.filter(v => !cache.some(r => r.ventaId === v.folio) && !['listo', 'entregado'].includes(String(v.estado).toLowerCase()));
@@ -510,8 +523,9 @@ function homeHTML() {
   const counts = Object.fromEntries(Object.keys(ESTADOS).map(e => [e, vis.filter(r => normEstado(r.estado) === e).length]));
   counts.auth = vis.filter(r => pendientes(r)).length;
   counts.traer = vis.filter(r => porTraer(r)).length;
+  counts.entregadas = entregadas().length;
   counts.porRecibir = porRecibir().length;
-  const TABS = [['porRecibir', '📥 Por recibir'], ...Object.entries(ESTADOS), ['traer', '⏳ Por traer'], ['auth', '⏳ Por autorizar']];
+  const TABS = [['porRecibir', '📥 Por recibir'], ...Object.entries(ESTADOS), ['traer', '⏳ Por traer'], ['auth', '⏳ Por autorizar'], ['entregadas', '📦 Entregadas (30 días)']];
   return `<header class="top"><div class="brand">Lava<span>&</span>Listo<small>Zapatos</small></div><button class="icon" data-act="diag" title="Revisar conexión">🩺</button><button class="icon" data-act="refresh" title="Actualizar">↻</button></header>
   <div class="ses">👤 ${esc(sesion?.nombre || '')}<button data-act="salir">Salir</button></div>
   <main>
@@ -531,7 +545,7 @@ function renderList() {
   let vRows = [], rRows = [];
   if (t) { vRows = sinFotosAun().filter(v => m(v.folio) || m(v.cliente)); rRows = cache.filter(r => m(r.orden) || m(r.cliente)) }
   else if (tab === 'porRecibir') vRows = porRecibir();
-  else rRows = tab === 'traer' ? vis.filter(r => porTraer(r)) : tab === 'auth' ? vis.filter(r => pendientes(r)) : vis.filter(r => normEstado(r.estado) === tab);
+  else rRows = tab === 'entregadas' ? entregadas() : tab === 'traer' ? vis.filter(r => porTraer(r)) : tab === 'auth' ? vis.filter(r => pendientes(r)) : vis.filter(r => normEstado(r.estado) === tab);
   const vHTML = vRows.map(v => `<button class="item" data-act="recibir" data-id="${esc(v.folio)}">
       <div class="th" style="display:grid;place-items:center;font-size:24px">👟</div>
       <div class="grow"><div class="n">${esc(v.folio)}</div><div class="c">${esc(v.cliente)} · ${v.pares} par${v.pares > 1 ? 'es' : ''}${v.entrega ? ' · entrega ' + fechaCorta(v.entrega) : ''}</div><div class="small">Sistema: ${esc(v.estado || '—')}</div></div>
@@ -541,7 +555,7 @@ function renderList() {
   const rHTML = rRows.map(r => { const v = ventaDe(r); return `${t ? '<div class="sres">' : ''}<button class="item" data-act="open" data-id="${r.id}">
       <div class="th" style="${firstThumb(r) ? `background-image:url('${firstThumb(r)}')` : ''}"></div>
       <div class="grow"><div class="n">${esc(r.orden)}</div><div class="c">${esc(r.cliente)} · ${r.pares.length} par${r.pares.length > 1 ? 'es' : ''}${porTraer(r) ? ` (${r.pares.length - porTraer(r)} recibidos)` : ''}${v?.entrega ? ' · entrega ' + fechaCorta(v.entrega) : ' · ' + ago(r.fecha)}</div>${v ? `<div class="small">Sistema: ${esc(v.estado)}</div>` : ''}</div>
-      ${porTraer(r) ? `<span class="pill p-auth">⏳ ${porTraer(r)} por traer</span>` : ''}${(r.omisiones || []).length ? '<span class="pill p-no" title="Fotos no tomadas">⚠️ sin fotos</span>' : ''}${pendientes(r) ? '<span class="pill p-auth">⏳ autorización</span>' : t ? (entregado(r) ? '<span class="pill p-sys">Entregado</span>' : pill(normEstado(r.estado))) : ''}
+      ${tab === 'entregadas' && !t ? `<span class="pill p-sys">Recibido ${esc(fechaCorta(new Date(r.fecha).toISOString()))}</span>` : ''}${porTraer(r) ? `<span class="pill p-auth">⏳ ${porTraer(r)} por traer</span>` : ''}${(r.omisiones || []).length ? '<span class="pill p-no" title="Fotos no tomadas">⚠️ sin fotos</span>' : ''}${pendientes(r) ? '<span class="pill p-auth">⏳ autorización</span>' : t ? (entregado(r) ? '<span class="pill p-sys">Entregado</span>' : pill(normEstado(r.estado))) : ''}
     </button>${t ? strip(r) + '</div>' : ''}` }).join('');
   el.innerHTML = vHTML + rHTML || `<div class="empty">${t ? `No está entre las órdenes recientes.<br><br><button class="btn alt" data-act="findremote">Buscar "${esc(q.trim())}" en todos los pedidos del sistema</button>` : tab === 'porRecibir' ? 'Todos los pedidos con zapatos ya tienen fotos ✓' : 'Nada por aquí 👟'}</div>
     ${t || tab === 'porRecibir' ? '<button class="btn alt" style="width:100%;margin-top:8px" data-act="new">Recepción manual (sin pedido en el sistema)</button>' : ''}`;
@@ -1103,7 +1117,7 @@ document.addEventListener('click', async ev => {
   if (a === 'exitnew') { el.closest('.ov').remove(); view = 'home'; draft = null; borrarBorrador(); render(); return }
   if (a === 'draftgo') { const b = ls.get('lyl-draft', null); if (!b) return; b.gen = b.gen || {}; b.pares.forEach(p => { p.f = p.f || {}; p.novFotos = p.novFotos || []; p.nov = p.nov || []; p.d = p.d || {} }); draft = b; view = 'new'; render(); scrollTo(0, 0); return }
   if (a === 'draftdel') { borrarBorrador(); render(); return }
-  if (a === 'tab') { tab = v; q = ''; render(); return }
+  if (a === 'tab') { tab = v; q = ''; if (v === 'entregadas') await cargarEntregadas(); render(); return }
   if (a === 'listo') { abrirListo(); return }
   if (a === 'sinfoto') {
     if (view === 'new') {
@@ -1148,7 +1162,7 @@ document.addEventListener('click', async ev => {
     viewer(`<div class="card" style="max-width:420px;width:100%"><h3>🩺 Revisión de conexión</h3>${R.map(([n, okk, d]) => `<div style="padding:8px 0;border-bottom:1px solid var(--line)"><b>${okk ? '✅' : '❌'} ${esc(n)}</b>${d ? `<div class="small" style="word-break:break-all">${esc(d)}</div>` : ''}</div>`).join('')}<p class="meta">Toma una captura de esta pantalla y envíasela a Claude.</p><button class="btn" style="width:100%" data-act="closeov">Cerrar</button></div>`);
     return;
   }
-  if (a === 'refresh') { busy('Actualizando…'); await cargar(); busy(); render(); return }
+  if (a === 'refresh') { busy('Actualizando…'); await cargar(); entregadasOK = false; busy(); if (tab === 'entregadas') await cargarEntregadas(); render(); return }
   if (a === 'recibir') {
     const vv = ventas.find(x => x.folio === id); if (!vv) return;
     const ya = cache.find(r => r.ventaId === vv.folio); if (ya) { openRec(ya); return }
