@@ -54,18 +54,53 @@ const esperarAutorizacion = async (ambiente, clave) => {
 };
 
 const p12 = () => {
-  const b64 = String(process.env.SRI_P12_BASE64 || "").replace(/\s+/g, "");
-  if (!b64) throw new Error("Falta la variable SRI_P12_BASE64 en Vercel.");
-  return Buffer.from(b64, "base64");
+  const b64 = String(process.env.SRI_P12_BASE64 || "").replace(/^data:[^,]*,/, "").replace(/["'\s]+/g, "");
+  if (!b64) throw new Error("Falta la variable SRI_P12_BASE64 en Vercel (o falta el Redeploy).");
+  const buf = Buffer.from(b64, "base64");
+  if (/[^A-Za-z0-9+/=]/.test(b64) || buf[0] !== 0x30 || buf.length < 500) throw new Error(`SRI_P12_BASE64 no contiene una firma: tiene ${b64.length} caracteres y no parece el texto del archivo .p12. Vuelve a copiarlo con el botón verde y pégalo.`);
+  return buf;
+};
+// La librería que firma no entiende ñ/tildes: se le entrega la misma firma, en memoria, con otra contraseña
+const reempacar = (p) => {
+  const o = forge.pki.oids;
+  const llaves = [o.pkcs8ShroudedKeyBag, o.keyBag].flatMap((t) => p.getBags({ bagType: t })[t] || []).map((b) => b.key).filter(Boolean);
+  const certs = (p.getBags({ bagType: o.certBag })[o.certBag] || []).map((b) => b.cert).filter(Boolean);
+  const firma = (x) => x.extensions.some((e) => e.name === "keyUsage" && (e.digitalSignature || e.nonRepudiation));
+  const pares = llaves.map((k) => ({ k, x: certs.find((x) => x.publicKey.n.equals(k.n)) })).filter((y) => y.x);
+  const par = pares.find((y) => firma(y.x)) || pares[0];
+  if (!par) throw new Error("La firma no contiene llave privada.");
+  const clave = "interna", asn = forge.pkcs12.toPkcs12Asn1(par.k, [par.x], clave, { algorithm: "3des" });
+  return { buf: Buffer.from(forge.asn1.toDer(asn).getBytes(), "binary"), clave };
+};
+// Abre la firma. Si falla, dice exactamente qué está mal. Tolera espacios que se peguen por error en la contraseña.
+const abrirFirma = () => {
+  const buf = p12(), cruda = String(process.env.SRI_P12_CLAVE || "");
+  if (!cruda) throw new Error("Falta la variable SRI_P12_CLAVE en Vercel (o falta el Redeploy).");
+  let asn;
+  try { asn = forge.asn1.fromDer(buf.toString("binary")); }
+  catch { throw new Error(`El archivo de la firma está incompleto en Vercel (llegaron ${buf.length} bytes). Vuelve a copiarlo con el botón verde y pégalo en SRI_P12_BASE64.`); }
+  let ultimo = "";
+  for (const clave of new Set([cruda, cruda.trim()])) {
+    try { return { p: forge.pkcs12.pkcs12FromAsn1(asn, clave), buf, clave }; } catch (e) { ultimo = e.message; }
+    if (/[^\x20-\x7e]/.test(clave)) { // contraseñas con ñ o tildes en firmas con cifrado moderno (AES)
+      const original = forge.pkcs5.pbkdf2;
+      try {
+        forge.pkcs5.pbkdf2 = (k, ...resto) => original(forge.util.encodeUtf8(k), ...resto);
+        const p = forge.pkcs12.pkcs12FromAsn1(asn, clave);
+        return { p, ...reempacar(p) };
+      } catch (e) { ultimo = e.message; } finally { forge.pkcs5.pbkdf2 = original; }
+    }
+  }
+  if (/MAC could not be verified|Invalid password/i.test(ultimo)) throw new Error(`El archivo llegó completo (${buf.length} bytes), pero la contraseña de SRI_P12_CLAVE no es la de ese archivo. La guardada en Vercel tiene ${cruda.length} caracteres: cuenta si coincide con la tuya.`);
+  throw new Error(`No se pudo leer la firma (${buf.length} bytes). Detalle técnico: ${ultimo}`);
 };
 const datosFirma = () => {
-  let p;
-  try { p = forge.pkcs12.pkcs12FromAsn1(forge.asn1.fromDer(p12().toString("binary")), process.env.SRI_P12_CLAVE || ""); }
-  catch (e) { throw new Error(/SRI_P12_BASE64/.test(e.message) ? e.message : "No se pudo abrir la firma: revisa SRI_P12_CLAVE y que el .p12 se haya copiado completo."); }
+  const { p, buf, clave } = abrirFirma();
   const certs = (p.getBags({ bagType: forge.pki.oids.certBag })[forge.pki.oids.certBag] || []).map((b) => b.cert).filter(Boolean);
   const cert = certs.find((x) => !x.extensions.some((e) => e.name === "basicConstraints" && e.cA)) || certs[0];
   if (!cert) throw new Error("El archivo .p12 no contiene un certificado.");
-  return { titular: cert.subject.getField("CN")?.value || "", emisor: cert.issuer.getField("O")?.value || cert.issuer.getField("CN")?.value || "", vence: cert.validity.notAfter.toISOString(), vencida: cert.validity.notAfter < new Date() };
+  const utf = (t) => { try { return forge.util.decodeUtf8(t); } catch { return t; } };
+  return { buf, clave, titular: utf(cert.subject.getField("CN")?.value || ""), emisor: cert.issuer.getField("O")?.value || cert.issuer.getField("CN")?.value || "", vence: cert.validity.notAfter.toISOString(), vencida: cert.validity.notAfter < new Date() };
 };
 
 export default async function handler(req, res) {
@@ -79,7 +114,7 @@ export default async function handler(req, res) {
 
   const { accion, solicitud: s, reintento } = req.body || {};
   try {
-    if (accion === "firma") return res.json({ firma: datosFirma() });
+    if (accion === "firma") { const { titular, emisor, vence, vencida } = datosFirma(); return res.json({ firma: { titular, emisor, vence, vencida } }); }
     if (accion !== "emitir") return res.status(400).json({ error: "Acción no reconocida" });
 
     const mal = errorEmisor(s?.emisor) || errorComprador(s?.comprador, s?.calculo?.total)
@@ -96,7 +131,7 @@ export default async function handler(req, res) {
     }
     const f = datosFirma();
     if (f.vencida) return res.status(400).json({ error: "La firma electrónica está vencida. Hay que renovarla." });
-    const firmado = signInvoiceXml(xml, p12(), { pkcs12Password: process.env.SRI_P12_CLAVE || "" });
+    const firmado = signInvoiceXml(xml, f.buf, { pkcs12Password: f.clave });
 
     let r;
     try {
