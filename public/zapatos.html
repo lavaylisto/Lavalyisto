@@ -393,7 +393,7 @@ const cleanExtra = x => ({ id: x.id, tipo: x.tipo || '', precio: x.precio || '',
 const cleanPares = ps => ps.map(p => ({ id: p.id, desc: p.desc || '', nov: p.nov || [], nota: p.nota || '', sinPlant: !!p.sinPlant, f: cleanObj(p.f), novFotos: (p.novFotos || []).map(clean).filter(Boolean), d: cleanObj(p.d), check: { ...(p.check || {}) }, obsProd: p.obsProd || '', porProd: p.porProd || '', obsFotos: (p.obsFotos || []).map(clean).filter(Boolean), extras: (p.extras || []).map(cleanExtra), pendiente: !!p.pendiente, recibidoTarde: p.recibidoTarde || null }));
 const porTraer = r => (r.pares || []).filter(p => p.pendiente).length;   // pares pagados que el cliente aún no trae
 const activos = r => r.pares.filter(p => !p.pendiente);
-const allPhotos = rec => rec.pares.flatMap(p => [...Object.values(p.f || {}), ...(p.novFotos || []), ...(p.obsFotos || []), ...Object.values(p.d || {}), ...(p.extras || []).map(x => x.foto)]).filter(Boolean);
+const allPhotos = rec => [...Object.values(rec.gen || {})].concat(rec.pares.flatMap(p => [...Object.values(p.f || {}), ...(p.novFotos || []), ...(p.obsFotos || []), ...Object.values(p.d || {}), ...(p.extras || []).map(x => x.foto)])).filter(Boolean);
 const pendientes = r => (r.pares || []).reduce((n, p) => n + (p.extras || []).filter(x => x.estado === 'pendiente').length, 0);
 
 /* ---------- Casillas de foto ---------- */
@@ -536,7 +536,7 @@ function renderList() {
       <div class="th" style="display:grid;place-items:center;font-size:24px">👟</div>
       <div class="grow"><div class="n">${esc(v.folio)}</div><div class="c">${esc(v.cliente)} · ${v.pares} par${v.pares > 1 ? 'es' : ''}${v.entrega ? ' · entrega ' + fechaCorta(v.entrega) : ''}</div><div class="small">Sistema: ${esc(v.estado || '—')}</div></div>
       <span class="pill p-auth">📷 Sin fotos</span></button>`).join('');
-  const strip = r => { const L = fotosDe(r); return L.length ? `<div class="strip">${L.slice(0, 12).map((x, i) => `<img loading="lazy" data-act="gal" data-id="${r.id}" data-i="${i}" src="${x.p.thumb || x.p.url}" alt="">`).join('')}${L.length > 12 ? `<button data-act="gal" data-id="${r.id}" data-i="12">+${L.length - 12}</button>` : ''}</div>` : '' };
+  const strip = r => { const L = fotosDe(r); return L.length ? `<div class="strip"><button data-act="dlall" data-id="${r.id}" title="Descargar todas" style="font-size:22px">⬇️</button>${L.slice(0, 12).map((x, i) => `<img loading="lazy" data-act="gal" data-id="${r.id}" data-i="${i}" src="${x.p.thumb || x.p.url}" alt="">`).join('')}${L.length > 12 ? `<button data-act="gal" data-id="${r.id}" data-i="12">+${L.length - 12}</button>` : ''}</div>` : '' };
   const entregado = r => r.ventaId && ventasOK && !ventaDe(r);
   const rHTML = rRows.map(r => { const v = ventaDe(r); return `${t ? '<div class="sres">' : ''}<button class="item" data-act="open" data-id="${r.id}">
       <div class="th" style="${firstThumb(r) ? `background-image:url('${firstThumb(r)}')` : ''}"></div>
@@ -562,6 +562,8 @@ function newHTML() {
       <label class="fl">Cliente *</label><input class="in ${se && !d.cliente.trim() ? 'bad' : ''}" data-f="cliente" value="${esc(d.cliente)}" placeholder="Nombre">
       <p class="meta" style="margin:10px 0 0">👤 Recibe: <b>${esc(d.recibidoPor)}</b></p>
     </div>
+    <div class="card"><h3>📸 Foto general <span class="meta" style="font-weight:500">todos los pares juntos</span></h3>
+      <div class="grid" style="grid-template-columns:1fr">${tile('gen-g-foto', d.gen, 'foto', 'Foto de todos los pares', 'opcional')}</div></div>
     ${d.pares.map((p, i) => parFormHTML(p, i, se)).join('')}
   </main>
   <div class="bar"><button class="btn alt" data-act="addpar">+ Par</button><button class="btn mint" data-act="save">Guardar recepción</button></div>`;
@@ -620,10 +622,13 @@ function detailHTML() {
     ${r._errs?.length ? `<div class="errs"><b>Falta completar:</b><ul>${r._errs.map(e => `<li>${esc(e)}</li>`).join('')}</ul></div>` : ''}
     <div class="card hd"><div class="grow"><div class="n">${esc(r.cliente)}</div><div class="meta">${r.pares.length} par${r.pares.length > 1 ? 'es' : ''}${tel}<br>Recibió ${esc(r.recibidoPor || '—')} · ${ago(r.fecha)}${r.por_revisado ? ` · Revisó ${esc(r.por_revisado)}` : ''}${r._quien ? `<br>👤 Trabajando: <b>${esc(r._quien)}</b>` : ''}${(v => v ? `<br>Sistema: <b>${esc(v.estado)}</b>${v.entrega ? ' · entrega ' + fechaCorta(v.entrega) : ''}<br>${esc(v.zap.map(it => `${nombreServ(it)} ×${it.piezas || 1}`).join(', '))}` : '')(ventaDe(r))}</div></div>${pill(r.estado)}</div>
     ${porTraer(r) ? `<div class="demo">⏳ <b>${porTraer(r)} par${porTraer(r) > 1 ? 'es' : ''} por traer.</b> El cliente ya pagó; cuando lo traiga toca "Ya lo trajo · tomar fotos".</div>` : ''}
+    ${r.obsFinal && r.estado === 'revisado' ? `<div class="guide" style="margin-bottom:12px;background:#fff7e0;border-color:#f5d27a;color:#6b4e00">📝 <b>Nota:</b> ${esc(r.obsFinal)}${r.porEmpaque ? ` — ${esc(r.porEmpaque)}` : ''}</div>` : ''}
     ${r.estado === 'revisado' ? `<div class="guide" style="margin-bottom:12px">${vv && vv.estado === 'listo' ? `✅ <b>Listo para retirar</b> — cliente avisado${vv.raw?.msgListo?.fecha ? ' ' + ago(Date.parse(vv.raw.msgListo.fecha)) : ''}${r.listoPor ? ` por ${esc(r.listoPor)}` : ''}. La entrega y el cobro siguen en el sistema.` : vv && !vv.soloZapatos ? '✓ Zapatos revisados y armados. Este pedido también tiene <b>ropa u otros servicios</b>: el "Listo para retirar" se confirma en el sistema cuando todo esté listo.' : '✓ Revisado y armado. Ya puedes avisar al cliente que está listo para retirar.'}${cobrar.length ? `<br><b>Cobrar adicional:</b> ${esc(cobrar.join(', '))}` : ''}</div>` : ''}
     ${r.fotosEliminadas ? `<div class="demo">📷 Las fotos de esta orden se eliminaron (más de ${CONFIG.diasFotos} días).</div>` : ''}
-    <button class="btn mint" style="width:100%;margin-bottom:12px" data-act="galcur">🖼️ Ver todas las fotos (${fotosDe(r).length})</button>
+    ${fotosDe(r).length ? `<div class="row" style="margin-bottom:12px"><button class="btn mint" data-act="galcur">🖼️ Ver fotos (${fotosDe(r).length})</button><button class="btn" data-act="dlall" data-id="${r.id}">⬇️ Descargar todas</button></div>` : ''}
+    ${ok(r.gen.foto) || r.estado !== 'revisado' ? `<div class="card"><h3>📸 Foto general <span class="meta" style="font-weight:500">todos los pares</span></h3><div class="grid" style="grid-template-columns:1fr">${tile('gen-g-foto', r.gen, 'foto', 'Foto de todos los pares', ok(r.gen.foto) ? '' : 'opcional', ok(r.gen.foto) ? { readonly: 1 } : {})}</div></div>` : ''}
     ${r.pares.map((p, i) => parDetailHTML(r, p, i)).join('')}
+    ${['revision', 'revisado'].includes(r.estado) ? empaqueHTML(r) : ''}
   </main>
   <div class="bar">${act}</div>`;
 }
@@ -656,12 +661,7 @@ function parDetailHTML(r, p, i) {
     ${r.estado === 'recibido' || (['proceso', 'revision'].includes(r.estado) && !p.sinPlant && !(ok(p.f.plA) && ok(p.f.plB)) && !p.f.piA) ? paso2HTML(r, p) : `<div class="sec">Plantillas</div>
     ${p.sinPlant ? '<p class="meta" style="margin:0">No trae plantillas / son fijas</p>' : (p.f.piA ? `<div class="grid g4">${PLANT_OLD.map(([k, l, s]) => tile(`${pid}-f-${k}`, p.f, k, l, s, ro)).join('')}</div>` : `<div class="grid">${PLANT.map(([k, l, s]) => tile(`${pid}-f-${k}`, p.f, k, l, s, ro)).join('')}</div>`)}
     ${p.obsProd || p.obsFotos.length ? `<div class="sec">Observación de producción</div>${p.obsProd ? `<p class="meta" style="margin:0 0 8px">📝 ${esc(p.obsProd)}${p.porProd ? ` — ${esc(p.porProd)}` : ''}</p>` : ''}<div class="grid g3">${p.obsFotos.map((_, j) => tile(`${pid}-o-${j}`, p.obsFotos, j, 'Observación', '', ro)).join('')}</div>` : ''}`}
-    ${showRev ? `<div class="sec">Revisión y armado</div>
-    ${ck('zapato', 'Zapato revisado (limpio y seco)')}
-    ${p.sinPlant ? '' : ck('plant', 'Plantillas puestas: IZQ en IZQ, DER en DER (compara con las fotos)')}
-    ${ck('cord', 'Cordones puestos (o no lleva)')}
-    ${p.sinPlant ? '' : `<div class="grid">${tile(`${pid}-d-plant`, p.d, 'plant', 'Plantillas puestas', 'vista de arriba', aopt)}</div>`}
-    <div class="sec">Servicio adicional <span class="hint">opcional</span></div>
+    ${showRev ? `<div class="sec">Servicio adicional <span class="hint">opcional</span></div>
     ${p.extras.map(x => extraHTML(r, p, x)).join('')}
     ${rev ? `<button class="btn alt addx" data-act="addx" data-id="${pid}">+ Agregar servicio adicional</button>` : (p.extras.length ? '' : '<p class="meta" style="margin:0">Ninguno</p>')}` : ''}
   </div>`;
@@ -711,7 +711,7 @@ async function abrirListo() {
     <p class="meta" style="margin:0 0 8px">${esc(v.cliente)} · ${esc(v.folio)}${tel ? ` · WhatsApp +${tel}` : ''}</p>
     ${tel ? '' : '<div class="errs">⚠️ El cliente no tiene un número de WhatsApp válido.</div>'}
     <label class="fl">🛍️ Número de fundas *</label><input class="in" inputmode="numeric" data-lf="fundas" placeholder="Ej. 1">
-    <label class="fl">📝 Nota para el cliente (opcional)</label><textarea class="in" rows="2" data-lf="nota"></textarea>
+    <label class="fl">📝 Nota para el cliente (opcional)</label><textarea class="in" rows="2" data-lf="nota">${esc(r.obsFinal || '')}</textarea>
     <div class="chips" style="margin-top:6px">${NOTAS_RAP.map((n, i) => `<button class="chip" data-nr="${i}">${esc(n.trim())}…</button>`).join('')}</div>
     <div style="margin-top:12px;display:flex;flex-direction:column;gap:8px">
       ${tel ? `<a class="btn wa" data-lwa target="_blank" rel="noopener" href="#">1. Abrir WhatsApp con el mensaje</a>
@@ -772,16 +772,19 @@ function extraHTML(r, p, x) {
   if (r.estado === 'revision' && x.estado === 'autorizado') h += `<div class="guide" style="margin-top:10px">💲 Agrégalo al cobro en facturación.</div><button class="btn sm" style="width:100%" data-act="xres" data-v="hecho" ${a}>Marcar servicio como realizado</button>`;
   return h + '</div>';
 }
+function empaqueHTML(r) {
+  const ed = r.estado === 'revision';
+  return `<div class="card" style="border:2px solid ${r.empaquetado ? 'var(--mint)' : (r._showErr ? 'var(--red)' : 'var(--line)')}"><h3>📦 Empaquetado</h3>
+    <label class="chk"><input type="checkbox" data-emp ${r.empaquetado ? 'checked' : ''} ${ed ? '' : 'disabled'}> Zapatos listos y empaquetados</label>
+    <label class="fl">Observación <span class="hint">(se guarda como nota en la orden del sistema)</span></label>
+    <textarea class="in" rows="2" data-obsfin ${ed ? '' : 'disabled'} placeholder="Ej. la mancha de la punta no salió por completo">${esc(r.obsFinal || '')}</textarea></div>`;
+}
 function validarRevision(r) {
   const e = [];
+  if (!r.empaquetado) e.push('marcar "Zapatos listos y empaquetados"');
   r.pares.forEach((p, i) => {
     const n = r.pares.length > 1 ? `Par ${i + 1}: ` : '';
     if (p.pendiente) return;
-    if (!p.sinPlant && !p.f.piA && !(ok(p.f.plA) && ok(p.f.plB))) e.push(n + 'faltan fotos de plantillas (paso 2)');
-    if (!p.check.zapato) e.push(n + 'marcar zapato revisado');
-    if (!p.sinPlant && !p.check.plant) e.push(n + 'marcar plantillas puestas');
-    if (!p.check.cord) e.push(n + 'marcar cordones');
-    if (!p.sinPlant && !ok(p.d.plant)) e.push(n + 'foto de plantillas puestas');
     p.extras.forEach(x => {
       if (x.estado === 'borrador') e.push(n + `servicio adicional sin enviar (${x.tipo || 'sin tipo'}) — envíalo o quítalo`);
       if (x.estado === 'pendiente') e.push(n + `${x.tipo}: esperando autorización del cliente`);
@@ -793,10 +796,10 @@ function validarRevision(r) {
 
 /* ---------- Borrador: si el celular recarga la página, no se pierde la recepción ---------- */
 let _tb = null;
-function guardarBorrador() { clearTimeout(_tb); _tb = setTimeout(() => { if (view === 'new' && draft) ls.set('lyl-draft', { ...draft, showErr: false, pares: cleanPares(draft.pares) }) }, 300) }
+function guardarBorrador() { clearTimeout(_tb); _tb = setTimeout(() => { if (view === 'new' && draft) ls.set('lyl-draft', { ...draft, showErr: false, pares: cleanPares(draft.pares), gen: cleanObj(draft.gen) }) }, 300) }
 const borrarBorrador = () => { try { localStorage.removeItem('lyl-draft') } catch { } };
 /* ---------- Acciones ---------- */
-function openRec(r) { cur = JSON.parse(JSON.stringify(r)); cur.estado = normEstado(cur.estado); cur.pares.forEach(p => { p.d = p.d || {}; p.f = p.f || {}; p.novFotos = p.novFotos || []; p.nov = p.nov || []; p.check = p.check || {}; p.extras = p.extras || []; p.obsFotos = p.obsFotos || [] }); view = 'detail'; render(); scrollTo(0, 0) }
+function openRec(r) { cur = JSON.parse(JSON.stringify(r)); cur.estado = normEstado(cur.estado); cur.gen = cur.gen || {}; cur.pares.forEach(p => { p.d = p.d || {}; p.f = p.f || {}; p.novFotos = p.novFotos || []; p.nov = p.nov || []; p.check = p.check || {}; p.extras = p.extras || []; p.obsFotos = p.obsFotos || [] }); view = 'detail'; render(); scrollTo(0, 0) }
 function upsertCache(rec) { const i = cache.findIndex(x => x.id === rec.id); if (i >= 0) cache[i] = rec; else cache.unshift(rec) }
 
 async function saveNew() {
@@ -807,7 +810,7 @@ async function saveNew() {
   busy('Terminando de subir fotos…');
   await Promise.allSettled(allPhotos(d).map(p => p._p));
   if (allPhotos(d).some(p => p.st === 'err')) { busy(); render(); scrollTo({ top: 0, behavior: 'smooth' }); toast('Algunas fotos no subieron. Revisa la conexión y toca ↻'); return }
-  const rec = { id: d.id, ventaId: d.ventaId || null, orden: d.orden.trim(), cliente: d.cliente.trim(), telefono: d.telefono.trim(), recibidoPor: d.recibidoPor || '', fecha: Date.now(), estado: 'recibido', pares: cleanPares(d.pares) };
+  const rec = { id: d.id, ventaId: d.ventaId || null, orden: d.orden.trim(), cliente: d.cliente.trim(), telefono: d.telefono.trim(), recibidoPor: d.recibidoPor || '', fecha: Date.now(), estado: 'recibido', pares: cleanPares(d.pares), gen: cleanObj(d.gen) };
   try {
     busy('Guardando…');
     await api.save(rec);
@@ -816,12 +819,21 @@ async function saveNew() {
 }
 
 async function persistCur(extra = {}) {
-  const r = cur, data = { pares: cleanPares(r.pares), ...extra };
+  const r = cur, data = { pares: cleanPares(r.pares), gen: cleanObj(r.gen), empaquetado: !!r.empaquetado, obsFinal: r.obsFinal || '', notaEnviada: r.notaEnviada || '', ...extra };
   await api.update(r.id, data);
   upsertCache({ ...stripCur(r), ...data });
 }
-const stripCur = r => { const { _showErr, _errs, _quien, ...rest } = r; return { ...rest, pares: cleanPares(r.pares) } };
 
+const stripCur = r => { const { _showErr, _errs, _quien, ...rest } = r; return { ...rest, pares: cleanPares(r.pares), gen: cleanObj(r.gen) } };
+
+// La observación de empaquetado se agrega a las notas del pedido en Lavalyisto (una sola vez)
+async function agregarNotaVenta(r) {
+  const v = ventaDe(r), obs = (r.obsFinal || '').trim();
+  if (!v || !obs || r.notaEnviada === obs) return;
+  const previa = String(v.raw?.notas || v.notas || '').trim();
+  const nueva = (previa ? previa + ' | ' : '') + '👟 ' + obs;
+  try { await api.actualizarVenta(v.id, { notas: nueva }); v.notas = nueva; if (v.raw) v.raw.notas = nueva; r.notaEnviada = obs } catch (e) { console.error(e); toast('No se pudo agregar la nota al pedido: ' + motivoError(e)) }
+}
 async function setEstado(e) {
   const r = cur;
   if (e === 'proceso') {
@@ -839,6 +851,7 @@ async function setEstado(e) {
   try {
     busy('Guardando…');
     const extra = { estado: e, ['t_' + e]: Date.now(), ['por_' + e]: cur._quien || '' };
+    if (e === 'revisado') { extra.porEmpaque = cur.porEmpaque || cur._quien || ''; await agregarNotaVenta(r) }
     await persistCur(extra); Object.assign(r, extra); busy();
     // 🔄 Actualiza el pedido en el sistema: etapa de la app y, al terminar la revisión (armado/empaquetado), "Enviar Listo para retirar"
     const vSync = ventaDe(r);
@@ -862,6 +875,7 @@ function marcarEnviado(x) { if (x.estado === 'borrador') x.estado = 'pendiente';
 /* ---------- Galería rápida (miniatura al instante, luego alta calidad) ---------- */
 function fotosDe(r) {
   const L = [], add = (p, lab) => { if (p && (p.url || p.local)) L.push({ p, lab }) };
+  add(r.gen?.foto, 'Foto general (todos los pares)');
   r.pares.forEach((par, i) => {
     const n = r.pares.length > 1 ? `Par ${i + 1} · ` : '';
     if (par.f?.zapato) add(par.f.zapato, n + 'Zapato');
@@ -1011,6 +1025,42 @@ async function quienEnOrden(motivo) {
   if (cur._quien) return cur._quien;
   const n = await pedirCodigo(motivo); if (n) cur._quien = n; return n;
 }
+/* ---------- Descargar todas las fotos de una orden ---------- */
+const nombreArchivo = (r, x, i) => `${String(i + 1).padStart(2, '0')}_${r.orden || 'orden'}_${x.lab || 'foto'}`.replace(/[^\w\-ñÑáéíóúÁÉÍÓÚ]+/g, '_').slice(0, 90) + '.jpg';
+let _jszip = null;
+const cargarZip = () => _jszip || (_jszip = new Promise((res, rej) => { if (window.JSZip) return res(window.JSZip); const sc = document.createElement('script'); sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js'; sc.onload = () => res(window.JSZip); sc.onerror = () => { _jszip = null; rej(new Error('No se pudo cargar el compresor')) }; document.head.appendChild(sc) }));
+async function descargarZip(r, files) {
+  const JSZip = await cargarZip(); const zip = new JSZip();
+  files.forEach(f => zip.file(f.name, f));
+  const blob = await zip.generateAsync({ type: 'blob' });
+  const u = URL.createObjectURL(blob), a = document.createElement('a');
+  a.href = u; a.download = `${(r.orden || 'orden').replace(/[^\w\-]+/g, '_')}_fotos.zip`; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(u), 8000);
+}
+async function descargarTodas(r) {
+  if (!r) return;
+  const L = fotosDe(r); if (!L.length) return toast('Esta orden no tiene fotos');
+  let files;
+  try {
+    busy(`Preparando ${L.length} fotos…`);
+    files = await Promise.all(L.map(async (x, i) => {
+      const url = (await fullSrc(x.p)) || x.p.local || x.p.thumb || x.p.url;
+      const b = await (await fetch(url)).blob();
+      return new File([b], nombreArchivo(r, x, i), { type: 'image/jpeg' });
+    }));
+    busy();
+  } catch (e) { console.error(e); busy(); return toast('No se pudieron preparar las fotos') }
+  const movil = /iPhone|iPad|Android/i.test(navigator.userAgent);
+  if (!movil) { try { busy('Creando ZIP…'); await descargarZip(r, files); busy(); toast(`${files.length} fotos descargadas ✓`) } catch (e) { busy(); toast('No se pudo descargar: ' + e.message) } return }
+  // En el celular: guardar directo en la galería (Fotos) o bajar un ZIP
+  const puedeCompartir = navigator.canShare && navigator.canShare({ files });
+  const o = viewer(`<div class="card" style="max-width:380px;width:100%"><h3>⬇️ ${files.length} fotos listas</h3><p class="meta" style="margin:0 0 12px">${esc(r.orden)} · ${esc(r.cliente)}</p>
+    ${puedeCompartir ? '<button class="btn mint" style="width:100%;margin-bottom:8px" data-sh>📲 Guardar en Fotos</button>' : ''}
+    <button class="btn" style="width:100%;margin-bottom:8px" data-zp>🗜️ Descargar ZIP</button>
+    <button class="btn alt" style="width:100%" data-act="closeov">Cerrar</button></div>`);
+  o.querySelector('[data-sh]')?.addEventListener('click', async () => { try { await navigator.share({ files }); o.remove() } catch (e) { if (e.name !== 'AbortError') toast('No se pudo compartir; usa el ZIP') } });
+  o.querySelector('[data-zp]').addEventListener('click', async () => { try { busy('Creando ZIP…'); await descargarZip(r, files); busy(); o.remove() } catch (e) { busy(); toast('No se pudo descargar: ' + e.message) } });
+}
 function viewer(html) { const o = document.createElement('div'); o.className = 'ov'; o.innerHTML = `<button class="close" data-act="closeov">✕</button>${html}`; document.body.appendChild(o); return o }
 
 document.addEventListener('click', ev => {
@@ -1025,10 +1075,10 @@ document.addEventListener('click', async ev => {
   if (!api && !['tab', 'closeov', 'gal'].includes(a)) { toast('Conectando con el sistema…'); return }
   if (a === 'retry') { ev.preventDefault(); ev.stopPropagation(); const t = tiles[id]; toast('Reintentando…'); t.holder[t.key]._retry(); return }
   if (a === 'closeov') { el.closest('.ov').remove(); return }
-  if (a === 'new') { const n = await pedirCodigo('Nueva recepción'); if (!n) return; draft = { id: api.newId(), orden: '', cliente: '', telefono: '', recibidoPor: n, pares: [newPar()] }; view = 'new'; render(); scrollTo(0, 0); guardarBorrador(); return }
+  if (a === 'new') { const n = await pedirCodigo('Nueva recepción'); if (!n) return; draft = { id: api.newId(), orden: '', cliente: '', telefono: '', recibidoPor: n, pares: [newPar()], gen: {} }; view = 'new'; render(); scrollTo(0, 0); guardarBorrador(); return }
   if (a === 'home') { if (view === 'new' && allPhotos(draft).length && !document.querySelector('.ov')) { const o = viewer(`<div class="card" style="max-width:340px"><h3>¿Salir sin guardar?</h3><p class="meta">Se perderán las fotos tomadas.</p><div class="row"><button class="btn alt" data-act="closeov">Seguir aquí</button><button class="btn" data-act="exitnew">Salir</button></div></div>`); return } view = 'home'; draft = null; render(); return }
   if (a === 'exitnew') { el.closest('.ov').remove(); view = 'home'; draft = null; borrarBorrador(); render(); return }
-  if (a === 'draftgo') { const b = ls.get('lyl-draft', null); if (!b) return; b.pares.forEach(p => { p.f = p.f || {}; p.novFotos = p.novFotos || []; p.nov = p.nov || []; p.d = p.d || {} }); draft = b; view = 'new'; render(); scrollTo(0, 0); return }
+  if (a === 'draftgo') { const b = ls.get('lyl-draft', null); if (!b) return; b.gen = b.gen || {}; b.pares.forEach(p => { p.f = p.f || {}; p.novFotos = p.novFotos || []; p.nov = p.nov || []; p.d = p.d || {} }); draft = b; view = 'new'; render(); scrollTo(0, 0); return }
   if (a === 'draftdel') { borrarBorrador(); render(); return }
   if (a === 'tab') { tab = v; q = ''; render(); return }
   if (a === 'listo') { abrirListo(); return }
@@ -1059,7 +1109,7 @@ document.addEventListener('click', async ev => {
     const quien = await pedirCodigo('Recepción ' + vv.folio); if (!quien) return;
     const n = Math.min(Math.max(vv.pares, 1), 10);
     const descs = vv.zap.flatMap(it => Array(Number(it.piezas) || 1).fill(it.label));
-    draft = { id: api.newId(), ventaId: vv.folio, entrega: vv.entrega, servs: vv.zap.map(it => `${nombreServ(it)} ×${it.piezas || 1}`).join(', ') + (vv.notas ? ` · Nota: ${vv.notas}` : ''), orden: vv.folio, cliente: vv.cliente, telefono: vv.tel, recibidoPor: quien, pares: Array.from({ length: n }, (_, i) => ({ ...newPar(), desc: '' })) };
+    draft = { id: api.newId(), ventaId: vv.folio, entrega: vv.entrega, servs: vv.zap.map(it => `${nombreServ(it)} ×${it.piezas || 1}`).join(', ') + (vv.notas ? ` · Nota: ${vv.notas}` : ''), orden: vv.folio, cliente: vv.cliente, telefono: vv.tel, recibidoPor: quien, gen: {}, pares: Array.from({ length: n }, (_, i) => ({ ...newPar(), desc: '' })) };
     view = 'new'; q = ''; render(); scrollTo(0, 0); guardarBorrador(); return;
   }
   if (a === 'open') { const r = cache.find(x => x.id === id); if (r) openRec(r); return }
@@ -1093,6 +1143,7 @@ document.addEventListener('click', async ev => {
   if (a === 'view') { const t = tiles[id], p = t.holder[t.key]; if (view === 'detail') { const i = fotosDe(cur).findIndex(x => x.p === p); galeria(cur, Math.max(i, 0)) } else viewer(`<img src="${p.localFull || p.thumb || p.url}"><div class="cap">${esc(t.label)}</div>`); return }
   if (a === 'gal') { const r = cache.find(x => x.id === id); if (r) galeria(r, Number(el.dataset.i) || 0); return }
   if (a === 'galcur') { galeria(cur, 0); return }
+  if (a === 'dlall') { descargarTodas(view === 'detail' ? cur : cache.find(x => x.id === id)); return }
   if (a === 'cmp') {
     const p = cur.pares.find(p => p.id === id);
     const o = viewer(`<div class="cmp"><img class="aft" src="${p.d.zapato.local || p.d.zapato.thumb}"><img class="bef" src="${fotoAntes(p).local || fotoAntes(p).thumb}" style="clip-path:inset(0 50% 0 0)"><span class="tag" style="left:8px">ANTES</span><span class="tag" style="right:8px">DESPUÉS</span><div class="line" style="left:50%"></div></div><input type="range" min="0" max="100" value="50">`);
@@ -1106,6 +1157,7 @@ document.addEventListener('input', ev => {
   const t = ev.target;
   if (t.matches('[data-q]')) { q = t.value; renderList(); return }
   if (t.dataset.f && draft) { draft[t.dataset.f] = t.value; guardarBorrador(); return }
+  if (t.matches('[data-obsfin]') && view === 'detail') { cur.obsFinal = t.value; clearTimeout(t._tm); t._tm = setTimeout(save, 800); return }
   if (t.dataset.tpf && view === 'detail') { const p = cur.pares.find(p => p.id === t.dataset.id); p[t.dataset.tpf] = t.value; return }
   if (t.dataset.dpf && view === 'detail') { const p = cur.pares.find(p => p.id === t.dataset.id); p[t.dataset.dpf] = t.value; p.porProd = cur._quien || p.porProd; clearTimeout(t._tm); t._tm = setTimeout(save, 800); return }
   if (t.dataset.xf && view === 'detail') { const [, x] = findX(t.dataset.id, t.dataset.x); x[t.dataset.xf] = t.value; clearTimeout(t._tm); t._tm = setTimeout(refreshSends, 250); return }
@@ -1125,6 +1177,7 @@ document.addEventListener('change', ev => {
     if (!cur._quien) { t.checked = !val; quienEnOrden('Paso 2 · Producción').then(n => { if (n) { p.sinPlant = val; p.porProd = n; save(); keepScroll() } }); return }
     p.sinPlant = val; p.porProd = cur._quien; save(); keepScroll(); return;
   }
+  if (t.matches('[data-emp]') && view === 'detail') { cur.empaquetado = t.checked; cur.porEmpaque = cur._quien || sesion?.nombre || ''; save(); keepScroll(); return }
   if (t.dataset.ck && view === 'detail' && !cur._quien) { t.checked = !t.checked; quienEnOrden('Confirmar tu código').then(n => { if (n) { t.checked = !t.checked; t.dispatchEvent(new Event('change', { bubbles: true })) } }); return }
   if (t.dataset.ck && view === 'detail') { cur.pares.find(p => p.id === t.dataset.id).check[t.dataset.ck] = t.checked; save(); if (cur._showErr) t.closest('.chk').classList.toggle('bad', !t.checked); return }
   if (t.dataset.pf === 'pendiente' && draft) { draft.pares.find(p => p.id === t.dataset.id).pendiente = t.checked; guardarBorrador(); const y = scrollY; render(); scrollTo(0, y); return }
