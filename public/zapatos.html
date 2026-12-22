@@ -140,6 +140,7 @@ label.fl{display:block;font-size:13px;font-weight:600;color:var(--mut);margin:10
 .paso2{margin-top:14px;padding:12px;border:2px solid var(--cyan);border-radius:12px;background:#f2fcfe}
 .ses{display:flex;align-items:center;gap:8px;justify-content:flex-end;background:var(--navy);color:#cfe3ff;font-size:13px;padding:0 14px 8px}
 .ses button{color:var(--mint);font-weight:700;font-size:13px}
+.ov > .card{max-height:calc(100vh - 40px);overflow:auto}
 .busy{position:fixed;inset:0;z-index:60;background:#001847cc;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;font-weight:700}
 .spin{width:42px;height:42px;border-radius:50%;border:4px solid #ffffff44;border-top-color:var(--mint);animation:sp 0.8s linear infinite}
 @keyframes sp{to{transform:rotate(360deg)}}
@@ -566,7 +567,7 @@ function newHTML() {
   const errs = se ? validate(d) : [];
   return `<header class="top"><button class="icon" data-act="home">←</button><div class="brand">Nueva recepción</div></header>
   <main>
-    ${errs.length ? `<div class="errs"><b>Falta completar:</b><ul>${errs.map(e => `<li>${esc(e.replace('📷 ', ''))}</li>`).join('')}</ul>${errs.some(x => x.startsWith('📷')) ? `<button class="btn alt sm" style="width:100%;margin-top:8px" data-act="sinfoto">⚠️ Continuar sin estas fotos (indicar por qué)</button>` : ''}</div>` : ''}
+    ${errs.length ? `<div class="errs"><b>Falta completar:</b><ul>${listaErr(errs).map(e => `<li>${esc(e)}</li>`).join('')}</ul>${errs.some(x => x.startsWith('📷')) ? `<button class="btn alt sm" style="width:100%;margin-top:8px" data-act="sinfoto">⚠️ Continuar sin estas fotos (indicar por qué)</button>` : ''}</div>` : ''}
     ${d.ventaId ? `<div class="guide" style="margin-bottom:12px">🔗 Pedido del sistema <b>${esc(d.ventaId)}</b>${d.entrega ? ` · entrega ${fechaCorta(d.entrega)}` : ''}${d.servs ? `<br>${esc(d.servs)}` : ''}</div>` : ''}
     <div class="card">
       <div class="row">
@@ -633,7 +634,7 @@ function detailHTML() {
   const cobrar = r.pares.flatMap(p => (p.extras || []).filter(x => x.estado === 'hecho' || x.estado === 'autorizado').map(x => `${x.tipo}${x.precio ? ' $' + x.precio : ''}`));
   return `<header class="top"><button class="icon" data-act="home">←</button><div class="brand">Orden #${esc(r.orden)}</div></header>
   <main>
-    ${r._errs?.length ? `<div class="errs"><b>Falta completar:</b><ul>${r._errs.map(e => `<li>${esc(e.replace('📷 ', ''))}</li>`).join('')}</ul>${r._errs.some(x => x.startsWith('📷')) ? `<button class="btn alt sm" style="width:100%;margin-top:8px" data-act="sinfoto">⚠️ Continuar sin estas fotos (indicar por qué)</button>` : ''}</div>` : ''}
+    ${r._errs?.length ? `<div class="errs"><b>Falta completar:</b><ul>${listaErr(r._errs).map(e => `<li>${esc(e)}</li>`).join('')}</ul>${r._errs.some(x => x.startsWith('📷')) ? `<button class="btn alt sm" style="width:100%;margin-top:8px" data-act="sinfoto">⚠️ Continuar sin estas fotos (indicar por qué)</button>` : ''}</div>` : ''}
     ${omisionesHTML(r)}
     <div class="card hd"><div class="grow"><div class="n">${esc(r.cliente)}</div><div class="meta">${r.pares.length} par${r.pares.length > 1 ? 'es' : ''}${tel}<br>Recibió ${esc(r.recibidoPor || '—')} · ${ago(r.fecha)}${r.por_revisado ? ` · Revisó ${esc(r.por_revisado)}` : ''}${r._quien ? `<br>👤 Trabajando: <b>${esc(r._quien)}</b>` : ''}${(v => v ? `<br>Sistema: <b>${esc(v.estado)}</b>${v.entrega ? ' · entrega ' + fechaCorta(v.entrega) : ''}<br>${esc(v.zap.map(it => `${nombreServ(it)} ×${it.piezas || 1}`).join(', '))}` : '')(ventaDe(r))}</div></div>${pill(r.estado)}</div>
     ${porTraer(r) ? `<div class="demo">⏳ <b>${porTraer(r)} par${porTraer(r) > 1 ? 'es' : ''} por traer.</b> El cliente ya pagó; cuando lo traiga toca "Ya lo trajo · tomar fotos".</div>` : ''}
@@ -790,15 +791,22 @@ function extraHTML(r, p, x) {
 }
 /* ---------- Continuar sin fotos: queda registrado quién y por qué ---------- */
 const MOTIVOS = ['Cliente apurado', 'Sin internet / no subía', 'Celular sin batería o cámara', 'Zapato muy sucio o mojado', 'Mucha gente en el local'];
+// "Par 2: foto frente", "Par 2: foto planta"… → "Par 2: frente, planta"
+const listaErr = errs => [...errs.filter(x => !x.startsWith('📷')), ...resumenFaltan(errs.filter(x => x.startsWith('📷')))];
+function resumenFaltan(faltan) {
+  const g = new Map(), otros = [];
+  faltan.map(x => x.replace('📷 ', '')).forEach(x => { const m = x.match(/^(Par \d+): (?:foto )?(.*)$/); if (m) { if (!g.has(m[1])) g.set(m[1], []); g.get(m[1]).push(m[2]) } else otros.push(x) });
+  return [...[...g].map(([k, v]) => `${k}: ${v.join(', ')}`), ...otros];
+}
 function pedirMotivo(faltan) {
   return new Promise(res => {
     const o = viewer(`<div class="card" style="max-width:420px;width:100%"><h3>⚠️ Continuar sin fotos</h3>
-      <p class="meta" style="margin:0 0 6px">Faltan:</p><ul style="margin:0 0 10px;padding-left:18px;font-size:14px">${faltan.map(x => `<li>${esc(x.replace('📷 ', ''))}</li>`).join('')}</ul>
+      <p class="meta" style="margin:0 0 6px">Faltan:</p><ul style="margin:0 0 10px;padding-left:18px;font-size:14px;max-height:30vh;overflow:auto">${resumenFaltan(faltan).map(x => `<li>${esc(x)}</li>`).join('')}</ul>
       <label class="fl">¿Por qué no se tomó? *</label>
       <div class="chips">${MOTIVOS.map((m, i) => `<button class="chip" data-mi="${i}">${esc(m)}</button>`).join('')}</div>
       <textarea class="in" rows="2" style="margin-top:8px" data-mt placeholder="Escribe el motivo"></textarea>
       <p class="meta" style="margin:8px 0 0">Quedará registrado: <b>${esc(sesion?.nombre || cur?._quien || draft?.recibidoPor || '')}</b></p>
-      <div class="row" style="margin-top:12px"><button class="btn alt" data-act="closeov">Cancelar</button><button class="btn" data-mok>Continuar</button></div></div>`);
+      <div class="row" style="margin-top:12px;position:sticky;bottom:-14px;background:#fff;padding:10px 0"><button class="btn alt" data-act="closeov">Cancelar</button><button class="btn" data-mok>Continuar</button></div></div>`);
     const ta = o.querySelector('[data-mt]');
     o.querySelectorAll('[data-mi]').forEach(b => b.addEventListener('click', () => { ta.value = MOTIVOS[b.dataset.mi]; o.querySelectorAll('[data-mi]').forEach(x => x.classList.toggle('on', x === b)) }));
     const obs = new MutationObserver(() => { if (!document.body.contains(o)) { obs.disconnect(); res(null) } }); obs.observe(document.body, { childList: true });
@@ -807,7 +815,7 @@ function pedirMotivo(faltan) {
 }
 function omisionesHTML(r) {
   const L = r.omisiones || []; if (!L.length) return '';
-  return `<div class="card" style="border:2px solid var(--amb);background:#fffaf0"><h3>⚠️ Fotos no tomadas</h3>${L.map(x => `<div style="padding:6px 0;border-top:1px solid #f3e2bd"><b>${esc(x.etapa)}</b> — ${esc(x.por || '—')} · ${ago(x.t)}<div class="meta">Motivo: ${esc(x.motivo)}</div><div class="small">${esc((x.fotos || []).map(f => f.replace('📷 ', '')).join(' · '))}</div></div>`).join('')}</div>`;
+  return `<div class="card" style="border:2px solid var(--amb);background:#fffaf0"><h3>⚠️ Fotos no tomadas</h3>${L.map(x => `<div style="padding:6px 0;border-top:1px solid #f3e2bd"><b>${esc(x.etapa)}</b> — ${esc(x.por || '—')} · ${ago(x.t)}<div class="meta">Motivo: ${esc(x.motivo)}</div><div class="small">${esc(resumenFaltan(x.fotos || []).join(' · '))}</div></div>`).join('')}</div>`;
 }
 function empaqueHTML(r) {
   const ed = r.estado === 'revision';
