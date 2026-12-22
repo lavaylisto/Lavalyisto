@@ -1119,7 +1119,7 @@ function NotificacionesPanel({ventas,setVentas,upsertVenta,addAbono,clientes,set
   // 🧾 Solo la administradora o quien tenga el rol "Recepcionista" ven y manejan esta sección (ya no depende de un nombre fijo)
   const miEmpleadaSesion=(empleadas||[]).find(e=>normNombre(e.nombre)&&normNombre(e.nombre)===normNombre(sesion?.nombre))
     ||(empleadas||[]).find(e=>{const en=normNombre(e.nombre).split(" ")[0];const sn=normNombre(sesion?.nombre).split(" ")[0];return en&&sn&&en===sn;});
-  const puedeFacturar=esAdmin||miEmpleadaSesion?.rolFuncional==="recepcionista";
+  const puedeFacturar=true; // 🧾 todas las colaboradoras ven lo pendiente por facturar (desaparece al facturar)
   const pendientesFacturarSRI=ventas.filter(v=>!v.anulada&&pagada(v)&&!v.facturadoSRI);
   const marcarFacturado=v=>{
     setVentas(prev=>{
@@ -1595,7 +1595,7 @@ function ProduccionScreen({sesion,onVolver,onIrFacturacion,onIrTareas,onLogout,v
   const [showNotifs,setShowNotifs]=useState(false);
   const miEmpleadaSesionPS=(empleadas||[]).find(e=>normNombre(e.nombre)&&normNombre(e.nombre)===normNombre(sesion?.nombre))
     ||(empleadas||[]).find(e=>{const en=normNombre(e.nombre).split(" ")[0];const sn=normNombre(sesion?.nombre).split(" ")[0];return en&&sn&&en===sn;});
-  const puedeFacturarAqui=miEmpleadaSesionPS?.rolFuncional==="recepcionista";
+  const puedeFacturarAqui=true;
   const facturarSRICount=puedeFacturarAqui?ventas.filter(v=>!v.anulada&&pagada(v)&&!v.facturadoSRI).length:0;
   const totalNotifs=ventas.filter(v=>!v.anulada&&(v.clasificacion?.restregadoEstado==="pendiente_confirmar"||(v.clasificacion?.serviciosAdicionales||[]).some(s=>s.estado==="pendiente_confirmar")||((v.estado||"recibido")==="listo"&&!v.checkMsgRetiro))).length+(clientes||[]).filter(c=>diasParaCumple(c.nacimiento)===0).length+(maquinas||[]).filter(m=>m.estado==="ocupada"&&m.finProgramado&&new Date(m.finProgramado)<new Date()).length+facturarSRICount+ventas.filter(v=>!v.anulada&&(v.estado||"recibido")!=="entregado"&&fechaLocal(v.entrega)===fechaHoyLocal()).length+ventas.filter(v=>!v.anulada&&(v.estado||"recibido")!=="entregado"&&v.notas&&v.notas.trim()).length;
   // 🔔 Suena cuando aumentan las notificaciones (ej. llega un restregado nuevo o ya lo autorizaron en otra pantalla)
@@ -1881,6 +1881,8 @@ function NotaOrdenModal({v,setVentas,upsertVenta,sesion,onClose}){
 }
 function OrdenCard({v,setVentas,addAbono,setTicket,upsertVenta,clientes,setClientes,upsertCliente,sesion}){
   const [showAb,setShowAb]=useState(false);
+  const [entregarTrasCobro,setEntregarTrasCobro]=useState(false);
+  const [avisoCobroEntrega,setAvisoCobroEntrega]=useState(false); // 💸 entrega con saldo pendiente → ¿ya cobraste?
   const [waListo,setWaListo]=useState(false);
   const [recepcion,setRecepcion]=useState(null); // 📥 {entrega,obs} al recibir las prendas de una orden pagada por adelantado
   const [waRecepcion,setWaRecepcion]=useState(null);
@@ -1893,7 +1895,7 @@ function OrdenCard({v,setVentas,addAbono,setTicket,upsertVenta,clientes,setClien
   const cambiar=()=>{
     if(!sig)return;
     if(sig.id==="listo"){if(extrasPendientes(v)>0){alert("Hay extras sin respuesta del cliente. Marca si autorizó o no antes de pasar a Listo para retirar.");return;}setWaListo(true);return;} // WhatsApp obligatorio antes de "listo"
-    if(sig.id==="entregado"){aplicarEstado("entregado",{fechaEntregado:new Date().toISOString()});return;} // el mensaje de calificación se pide al cerrar caja, no aquí
+    if(sig.id==="entregado"){if(pend>0.004){setAvisoCobroEntrega(true);return;}aplicarEstado("entregado",{fechaEntregado:new Date().toISOString()});return;} // el mensaje de calificación se pide al cerrar caja, no aquí
     aplicarEstado(sig.id);
   };
   const reenviarWa=tipo=>{
@@ -1982,7 +1984,19 @@ function OrdenCard({v,setVentas,addAbono,setTicket,upsertVenta,clientes,setClien
       </div>
       {showNota&&<NotaOrdenModal v={v} setVentas={setVentas} upsertVenta={upsertVenta} sesion={sesion} onClose={()=>setShowNota(false)}/>}
       {showExtra&&<AgregarExtraModal v={v} setVentas={setVentas} upsertVenta={upsertVenta} sesion={sesion} onClose={()=>setShowExtra(false)}/>}
-      {showAb&&<AbonoModal venta={v} onSave={ab=>{addAbono(v.folio,ab);setShowAb(false);}} onClose={()=>setShowAb(false)}/>}
+      {showAb&&<AbonoModal venta={v} onSave={ab=>{addAbono(v.folio,ab);setShowAb(false);if(entregarTrasCobro){setEntregarTrasCobro(false);setTimeout(()=>aplicarEstado("entregado",{fechaEntregado:new Date().toISOString()}),300);}}} onClose={()=>{setShowAb(false);setEntregarTrasCobro(false);}}/>}
+      {avisoCobroEntrega&&(
+        <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,.55)",zIndex:1000,display:"flex",alignItems:"center",justifyContent:"center",padding:16}}>
+          <div style={{background:"#fff",borderRadius:16,padding:20,width:"100%",maxWidth:380,textAlign:"center"}}>
+            <div style={{fontSize:38}}>💸</div>
+            <div style={{fontSize:16,fontWeight:800,color:"#c62828"}}>Esta orden debe ${pend.toFixed(2)}</div>
+            <div style={{fontSize:13,color:"#555",margin:"6px 0 14px"}}>{v.clienteNombre} · {v.folio}<br/>¿El cliente pagó al retirar? <strong>Regístralo ahora</strong>; si no, ese dinero queda como sobrante en tu cierre.</div>
+            <button style={{...S.btnP,width:"100%",background:"linear-gradient(135deg,#2e7d32,#43a047)"}} onClick={()=>{setAvisoCobroEntrega(false);setEntregarTrasCobro(true);setShowAb(true);}}>💵 Sí pagó — registrar cobro y entregar</button>
+            <button style={{...S.btnC,width:"100%",marginTop:8,color:"#c62828"}} onClick={()=>{if(!window.confirm("¿Entregar SIN cobrar? La orden queda debiendo $"+pend.toFixed(2)+"."))return;setAvisoCobroEntrega(false);aplicarEstado("entregado",{fechaEntregado:new Date().toISOString(),entregadoSinPagar:{monto:pend,por:sesion?.nombre||null,fecha:new Date().toISOString()}});}}>Entregar sin cobrar (queda debiendo)</button>
+            <button style={{background:"none",border:"none",color:"#888",marginTop:8,cursor:"pointer",fontSize:13}} onClick={()=>setAvisoCobroEntrega(false)}>Cancelar</button>
+          </div>
+        </div>
+      )}
       {recepcion&&(
         <div style={S.ov}>
           <div style={{...S.tbox,maxWidth:420}}>
@@ -4503,7 +4517,7 @@ function PantallaEmpleada({cajas=[],ventas,setVentas,clientes,setClientes,emplea
   const maquinasVencidasCount=(maquinas||[]).filter(m=>m.estado==="ocupada"&&m.finProgramado&&new Date(m.finProgramado)<new Date()).length;
   const miEmpleadaSesionPE=(empleadas||[]).find(e=>normNombre(e.nombre)&&normNombre(e.nombre)===normNombre(sesion?.nombre))
     ||(empleadas||[]).find(e=>{const en=normNombre(e.nombre).split(" ")[0];const sn=normNombre(sesion?.nombre).split(" ")[0];return en&&sn&&en===sn;});
-  const puedeFacturarAqui=miEmpleadaSesionPE?.rolFuncional==="recepcionista";
+  const puedeFacturarAqui=true;
   const facturarSRICount=puedeFacturarAqui?ventas.filter(v=>!v.anulada&&pagada(v)&&!v.facturadoSRI).length:0;
   const totalNotifs=restregadosPendientes.length+listasSinAvisarCount+entreganHoyCount+conNotasCount+cumpleHoyCount+maquinasVencidasCount+facturarSRICount;
   // 🔔 Suena cuando aumentan las notificaciones (ej. llega un restregado nuevo o ya lo autorizaron en otra pantalla)
@@ -4638,7 +4652,7 @@ function PantallaEmpleada({cajas=[],ventas,setVentas,clientes,setClientes,emplea
               <div style={{fontFamily:"'Playfair Display',serif",fontSize:18,fontWeight:700,color:"#1a3c5e"}}>💰 Caja</div>
               <button style={{background:"none",border:"none",fontSize:22,cursor:"pointer",color:"#888"}} onClick={()=>setShowCaja(false)}>✕</button>
             </div>
-            <CierreCaja cajas={cajas} ventas={ventas} empleadas={empleadas} onLogout={onLogout} onCierreListo={onCierreListo} onResetCierre={onResetCierre} sesion={sesion} salidasCaja={salidasCaja} setVentas={setVentas} upsertVenta={upsertVenta} upsertCaja={upsertCaja} eventosProduccion={eventosProduccion} cargas={cargas} maquinas={maquinas}/>
+            <CierreCaja addAbono={addAbono} cajas={cajas} ventas={ventas} empleadas={empleadas} onLogout={onLogout} onCierreListo={onCierreListo} onResetCierre={onResetCierre} sesion={sesion} salidasCaja={salidasCaja} setVentas={setVentas} upsertVenta={upsertVenta} upsertCaja={upsertCaja} eventosProduccion={eventosProduccion} cargas={cargas} maquinas={maquinas}/>
           </div>
         </div>
       )}
@@ -5724,6 +5738,8 @@ function NotaCreditoModal({venta,productos,onConfirmar,onCancelar}){
 
 function VentaCardItem({v,empleadas,setTicket,addAbono,setVentas,esAdmin,upsertVenta,sesion,productos,setProductos,upsertProducto,setKardexProductos,upsertKardexProducto,setQuejas,upsertQueja}){
   const [showAb,setShowAb]=useState(false);
+  const [entregarTrasCobro,setEntregarTrasCobro]=useState(false);
+  const [avisoCobroEntrega,setAvisoCobroEntrega]=useState(false); // 💸 entrega con saldo pendiente → ¿ya cobraste?
   const [waListo,setWaListo]=useState(false);
   const [recepcion,setRecepcion]=useState(null); // 📥 {entrega,obs} al recibir las prendas de una orden pagada por adelantado
   const [waRecepcion,setWaRecepcion]=useState(null);
@@ -5773,7 +5789,7 @@ function VentaCardItem({v,empleadas,setTicket,addAbono,setVentas,esAdmin,upsertV
       setWaListo(true);
       return;
     }
-    if(nv==="entregado"&&(v.estado||"recibido")!=="entregado"){aplicarEstado("entregado",{fechaEntregado:new Date().toISOString()});return;} // el mensaje de calificación se pide al cerrar caja, no aquí
+    if(nv==="entregado"&&(v.estado||"recibido")!=="entregado"){if(pend>0.004){setAvisoCobroEntrega(true);return;}aplicarEstado("entregado",{fechaEntregado:new Date().toISOString()});return;} // el mensaje de calificación se pide al cerrar caja, no aquí
     aplicarEstado(nv);
   };
   return(
@@ -5858,7 +5874,19 @@ function VentaCardItem({v,empleadas,setTicket,addAbono,setVentas,esAdmin,upsertV
           </div>
         )}
       </div>
-      {showAb&&<AbonoModal venta={v} onSave={ab=>{addAbono(v.folio,ab);setShowAb(false);}} onClose={()=>setShowAb(false)}/>}
+      {showAb&&<AbonoModal venta={v} onSave={ab=>{addAbono(v.folio,ab);setShowAb(false);if(entregarTrasCobro){setEntregarTrasCobro(false);setTimeout(()=>aplicarEstado("entregado",{fechaEntregado:new Date().toISOString()}),300);}}} onClose={()=>{setShowAb(false);setEntregarTrasCobro(false);}}/>}
+      {avisoCobroEntrega&&(
+        <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,.55)",zIndex:1000,display:"flex",alignItems:"center",justifyContent:"center",padding:16}}>
+          <div style={{background:"#fff",borderRadius:16,padding:20,width:"100%",maxWidth:380,textAlign:"center"}}>
+            <div style={{fontSize:38}}>💸</div>
+            <div style={{fontSize:16,fontWeight:800,color:"#c62828"}}>Esta orden debe ${pend.toFixed(2)}</div>
+            <div style={{fontSize:13,color:"#555",margin:"6px 0 14px"}}>{v.clienteNombre} · {v.folio}<br/>¿El cliente pagó al retirar? <strong>Regístralo ahora</strong>; si no, ese dinero queda como sobrante en tu cierre.</div>
+            <button style={{...S.btnP,width:"100%",background:"linear-gradient(135deg,#2e7d32,#43a047)"}} onClick={()=>{setAvisoCobroEntrega(false);setEntregarTrasCobro(true);setShowAb(true);}}>💵 Sí pagó — registrar cobro y entregar</button>
+            <button style={{...S.btnC,width:"100%",marginTop:8,color:"#c62828"}} onClick={()=>{if(!window.confirm("¿Entregar SIN cobrar? La orden queda debiendo $"+pend.toFixed(2)+"."))return;setAvisoCobroEntrega(false);aplicarEstado("entregado",{fechaEntregado:new Date().toISOString(),entregadoSinPagar:{monto:pend,por:sesion?.nombre||null,fecha:new Date().toISOString()}});}}>Entregar sin cobrar (queda debiendo)</button>
+            <button style={{background:"none",border:"none",color:"#888",marginTop:8,cursor:"pointer",fontSize:13}} onClick={()=>setAvisoCobroEntrega(false)}>Cancelar</button>
+          </div>
+        </div>
+      )}
       {waListo&&<WhatsAppObligatorio venta={v} tipo="listo" onConfirm={info=>{aplicarEstado("listo",{checkMsgRetiro:info.enviado,msgListo:info,...(motivoListoManual?{listoManualMotivo:motivoListoManual,listoManualPor:sesion?.nombre||null,listoManualEn:new Date().toISOString()}:{})});setWaListo(false);setMotivoListoManual(null);}} onCancel={()=>{setWaListo(false);setMotivoListoManual(null);}}/>}
       {showNotaCredito&&<NotaCreditoModal venta={v} productos={productos} onConfirmar={confirmarNotaCredito} onCancelar={()=>setShowNotaCredito(false)}/>}
     </>
@@ -10236,7 +10264,7 @@ function SalidaCaja({sesion,salidasCaja,setSalidasCaja,onClose,upsertSalida,vent
 }
 
 
-function CierreCaja({cajas=[],ventas,empleadas,onLogout,onCierreListo,onResetCierre,sesion,salidasCaja,setVentas,upsertVenta,upsertCaja,eventosProduccion,cargas,maquinas,aperturaForzada=null}){
+function CierreCaja({addAbono,cajas=[],ventas,empleadas,onLogout,onCierreListo,onResetCierre,sesion,salidasCaja,setVentas,upsertVenta,upsertCaja,eventosProduccion,cargas,maquinas,aperturaForzada=null}){
   // 🔒 aperturaForzada: caja que quedó abierta sin cierre (de hoy o de otro día) — se cierra ESA, con los cobros de su turno y su día
   const hoy=aperturaForzada?.dia||fechaHoyLocal();
   const uid=sesion?.id||"admin";
@@ -10288,9 +10316,17 @@ function CierreCaja({cajas=[],ventas,empleadas,onLogout,onCierreListo,onResetCie
   // pendiente de órdenes viejas de antes de que existiera este mensaje.
   const entregadosSinSatisfaccion=ventas.filter(v=>!v.anulada&&(v.estado||"recibido")==="entregado"&&fechaLocal(v.fechaEntregado||v.fecha)===hoy&&!v.msgSatisfaccion);
   const atrasadas=activas.filter(v=>["recibido","proceso"].includes(v.estado||"recibido")&&fechaLocal(v.entrega)<hoy);
+  // 📦 Órdenes que YA DEBERÍAN ESTAR ENTREGADAS (listas para retirar y con fecha de entrega hasta hoy):
+  // antes de cerrar caja se revisa cada una — si ya la retiraron se marca entregada (y se cobra si debía);
+  // si sigue en el local, se confirma. Así no quedan cobros sin registrar (sobrantes).
+  const debenEstarEntregadas=ventas.filter(v=>!v.anulada&&(v.estado||"recibido")==="listo"&&fechaLocal(v.entrega||v.fechaListo||v.fecha)<=hoy&&!(v.revisionRetiro&&v.revisionRetiro.dia===hoy));
+  const [cobrarCierre,setCobrarCierre]=useState(null);
+  const entregarDesdeCierre=v=>guardarVentaFn(setVentas,upsertVenta,v.folio,x=>({...x,estado:"entregado",fechaEntregado:new Date().toISOString(),entregadoEnRevisionCierre:{dia:hoy,por:sesion?.nombre||null}}));
+  const yaRetiro=v=>{if(saldo(v)>0.004&&addAbono){setCobrarCierre(v);return;}entregarDesdeCierre(v);};
+  const sigueAqui=v=>guardarVentaFn(setVentas,upsertVenta,v.folio,x=>({...x,revisionRetiro:{dia:hoy,por:sesion?.nombre||null,fecha:new Date().toISOString()}}));
   // 🖨️ Solo se exige imprimir el reporte de tiempos si tuvo al menos una orden hoy con alguna etapa suya
   const necesitaImprimirTiempos=misAnalisisTiempos.length>0;
-  const puedeContinuar=listosSinAviso.length===0&&entregadosSinSatisfaccion.length===0&&revisado&&(!necesitaImprimirTiempos||tiemposImpreso);
+  const puedeContinuar=listosSinAviso.length===0&&entregadosSinSatisfaccion.length===0&&debenEstarEntregadas.length===0&&revisado&&(!necesitaImprimirTiempos||tiemposImpreso);
   const marcarAvisada=(venta,info)=>{
     if(setVentas)setVentas(prev=>{const next=prev.map(vv=>vv.folio===venta.folio?{...vv,checkMsgRetiro:info.enviado,msgListo:info}:vv);const updated=next.find(vv=>vv.folio===venta.folio);if(updated&&upsertVenta)upsertVenta(updated);return next;});
     setWaRevision(null);
@@ -10503,6 +10539,20 @@ function CierreCaja({cajas=[],ventas,empleadas,onLogout,onCierreListo,onResetCie
               <button style={{padding:"8px 12px",background:"linear-gradient(135deg,#25d366,#128c7e)",color:"#fff",border:"none",borderRadius:8,fontSize:12,fontWeight:700,cursor:"pointer"}} onClick={()=>setWaRevision(v)}>📲 Avisar</button>
             </div>
           ))}
+        </div>}
+        {debenEstarEntregadas.length>0&&<div style={{background:"#fff3e0",border:"1.5px solid #e65100",borderRadius:10,padding:"10px 12px",marginBottom:10}}>
+          <div style={{fontSize:13,fontWeight:800,color:"#e65100",marginBottom:4}}>📦 Órdenes que ya deberían estar entregadas ({debenEstarEntregadas.length})</div>
+          <div style={{fontSize:12,color:"#555",marginBottom:6}}>Están listas para retirar y su fecha de entrega ya llegó. Revisa en el local: ¿ya las retiraron?</div>
+          {debenEstarEntregadas.map(v=>{const debe=saldo(v);return(
+            <div key={v.folio} style={{background:"#fff",borderRadius:8,padding:"8px 10px",marginBottom:6}}>
+              <div style={{fontSize:13,fontWeight:700}}>{v.clienteNombre} <span style={{fontWeight:400,color:"#888",fontSize:11}}>{v.folio} · entrega {fechaLocal(v.entrega||v.fecha)}</span></div>
+              <div style={{fontSize:12,fontWeight:700,color:debe>0.004?"#c62828":"#2e7d32"}}>{debe>0.004?`Debe $${debe.toFixed(2)}`:"✅ Pagada"}</div>
+              <div style={{display:"flex",gap:6,marginTop:6}}>
+                <button style={{...S.btnS,flex:1,background:"#2e7d32",color:"#fff",fontSize:12}} onClick={()=>yaRetiro(v)}>{debe>0.004?"✅ Ya la retiró — cobrar y entregar":"✅ Ya la retiró — entregar"}</button>
+                <button style={{...S.btnS,flex:1,fontSize:12}} onClick={()=>sigueAqui(v)}>📦 Sigue en el local</button>
+              </div>
+            </div>);})}
+          {cobrarCierre&&<AbonoModal venta={cobrarCierre} onSave={ab=>{const vv=cobrarCierre;addAbono(vv.folio,ab);setCobrarCierre(null);setTimeout(()=>entregarDesdeCierre(vv),300);}} onClose={()=>setCobrarCierre(null)}/>}
         </div>}
         {entregadosSinSatisfaccion.length>0&&<div style={{background:"#e3f2fd",borderRadius:10,padding:"10px 12px",marginBottom:10}}>
           <div style={{fontSize:13,fontWeight:800,color:"#1565c0",marginBottom:6}}>💙 {entregadosSinSatisfaccion.length} orden(es) ENTREGADAS hoy sin pedir calificación — debes enviarlo para poder cerrar:</div>
@@ -12181,7 +12231,7 @@ const [showNotifsAdmin,setShowNotifsAdmin]=useState(false);
           <div style={{fontSize:13,marginTop:4}}>Abriste caja el <strong>{new Date(aperturaPendiente.fecha).toLocaleString("es-EC",{weekday:"long",day:"numeric",month:"long",hour:"2-digit",minute:"2-digit"})}</strong> y no hiciste el cierre. Debes cerrarla antes de abrir una caja nueva. Cuenta el efectivo de ESE turno.</div>
           </>}
         </div>
-        <CierreCaja aperturaForzada={aperturaPendiente} cajas={cajas} ventas={ventas} empleadas={empleadas} onLogout={onLogout} onCierreListo={()=>{
+        <CierreCaja addAbono={addAbono} aperturaForzada={aperturaPendiente} cajas={cajas} ventas={ventas} empleadas={empleadas} onLogout={onLogout} onCierreListo={()=>{
           // Si rehízo un cierre rechazado y tiene OTRA caja abierta ahora mismo, sigue trabajando con esa
           if(cierreRechazado&&cajaOk&&!esperandoApertura){try{const a=JSON.parse(localStorage.getItem(AK)||"null");if(a?.id&&a.id!==aperturaPendiente.id&&!localStorage.getItem("ll_ap_cerrada_"+a.id))return;}catch{}}
           handleCierreListo();
@@ -12314,7 +12364,7 @@ const [showNotifsAdmin,setShowNotifsAdmin]=useState(false);
       {tab==="evaluacionConfigAdmin"&&<EvaluacionConfigAdmin evalConfig={evalConfig} setEvalConfigArr={setEvalConfigArr} upsertEvalConfig={upsertEvalConfig}/>}
       {tab==="reporteMaquinasAdmin"&&<ReporteMaquinas cargas={cargas} maquinas={maquinas} ventas={ventas} evalConfig={evalConfig}/>}
       {tab==="tiemposRopaAdmin"&&<TiemposRopaAdmin ventas={ventas} eventosProduccion={eventosProduccion} cargas={cargas} maquinas={maquinas} empleadas={empleadas}/>}
-      {tab==="caja"&&<CierreCaja cajas={cajas} ventas={ventas} empleadas={empleadas} onLogout={onLogout} onCierreListo={handleCierreListo} onResetCierre={()=>setCierreOk(false)} sesion={sesion} salidasCaja={salidasCaja} setVentas={setVentas} upsertVenta={upsertVenta} upsertCaja={upsertCaja} eventosProduccion={eventosProduccion} cargas={cargas} maquinas={maquinas}/>}
+      {tab==="caja"&&<CierreCaja addAbono={addAbono} cajas={cajas} ventas={ventas} empleadas={empleadas} onLogout={onLogout} onCierreListo={handleCierreListo} onResetCierre={()=>setCierreOk(false)} sesion={sesion} salidasCaja={salidasCaja} setVentas={setVentas} upsertVenta={upsertVenta} upsertCaja={upsertCaja} eventosProduccion={eventosProduccion} cargas={cargas} maquinas={maquinas}/>}
       {tab==="config"&&<Configuracion servicios={servicios} setServicios={setServicios} exportarDatos={exportarDatos} importarDatos={importarDatos} upsertVenta={upsertVenta} upsertServicio={upsertServicio}/>}
       {tab==="usuarios"&&<GestionUsuarios/>}
       {tab==="rolesPago"&&<RolesDePago empleadas={empleadas} setEmpleadas={setEmpleadas} upsertEmpleada={upsertEmpleada} ventas={ventas} rolesPago={rolesPago} setRolesPago={setRolesPago} upsertRolPago={upsertRolPago} rolesConfig={rolesConfig} setRolesConfig={setRolesConfig} upsertRolesConfig={upsertRolesConfig} sesion={sesion}/>}
