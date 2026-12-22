@@ -541,7 +541,7 @@ function renderList() {
   const rHTML = rRows.map(r => { const v = ventaDe(r); return `${t ? '<div class="sres">' : ''}<button class="item" data-act="open" data-id="${r.id}">
       <div class="th" style="${firstThumb(r) ? `background-image:url('${firstThumb(r)}')` : ''}"></div>
       <div class="grow"><div class="n">${esc(r.orden)}</div><div class="c">${esc(r.cliente)} · ${r.pares.length} par${r.pares.length > 1 ? 'es' : ''}${porTraer(r) ? ` (${r.pares.length - porTraer(r)} recibidos)` : ''}${v?.entrega ? ' · entrega ' + fechaCorta(v.entrega) : ' · ' + ago(r.fecha)}</div>${v ? `<div class="small">Sistema: ${esc(v.estado)}</div>` : ''}</div>
-      ${porTraer(r) ? `<span class="pill p-auth">⏳ ${porTraer(r)} por traer</span>` : ''}${pendientes(r) ? '<span class="pill p-auth">⏳ autorización</span>' : t ? (entregado(r) ? '<span class="pill p-sys">Entregado</span>' : pill(normEstado(r.estado))) : ''}
+      ${porTraer(r) ? `<span class="pill p-auth">⏳ ${porTraer(r)} por traer</span>` : ''}${(r.omisiones || []).length ? '<span class="pill p-no" title="Fotos no tomadas">⚠️ sin fotos</span>' : ''}${pendientes(r) ? '<span class="pill p-auth">⏳ autorización</span>' : t ? (entregado(r) ? '<span class="pill p-sys">Entregado</span>' : pill(normEstado(r.estado))) : ''}
     </button>${t ? strip(r) + '</div>' : ''}` }).join('');
   el.innerHTML = vHTML + rHTML || `<div class="empty">${t ? `No está entre las órdenes recientes.<br><br><button class="btn alt" data-act="findremote">Buscar "${esc(q.trim())}" en todos los pedidos del sistema</button>` : tab === 'porRecibir' ? 'Todos los pedidos con zapatos ya tienen fotos ✓' : 'Nada por aquí 👟'}</div>
     ${t || tab === 'porRecibir' ? '<button class="btn alt" style="width:100%;margin-top:8px" data-act="new">Recepción manual (sin pedido en el sistema)</button>' : ''}`;
@@ -552,7 +552,7 @@ function newHTML() {
   const errs = se ? validate(d) : [];
   return `<header class="top"><button class="icon" data-act="home">←</button><div class="brand">Nueva recepción</div></header>
   <main>
-    ${errs.length ? `<div class="errs"><b>Falta completar:</b><ul>${errs.map(e => `<li>${esc(e)}</li>`).join('')}</ul></div>` : ''}
+    ${errs.length ? `<div class="errs"><b>Falta completar:</b><ul>${errs.map(e => `<li>${esc(e.replace('📷 ', ''))}</li>`).join('')}</ul>${errs.some(x => x.startsWith('📷')) ? `<button class="btn alt sm" style="width:100%;margin-top:8px" data-act="sinfoto">⚠️ Continuar sin estas fotos (indicar por qué)</button>` : ''}</div>` : ''}
     ${d.ventaId ? `<div class="guide" style="margin-bottom:12px">🔗 Pedido del sistema <b>${esc(d.ventaId)}</b>${d.entrega ? ` · entrega ${fechaCorta(d.entrega)}` : ''}${d.servs ? `<br>${esc(d.servs)}` : ''}</div>` : ''}
     <div class="card">
       <div class="row">
@@ -597,12 +597,12 @@ function validate(d) {
   d.pares.forEach((p, i) => {
     const n = `Par ${i + 1}: `;
     if (p.pendiente) return;
-    ANTES.forEach(([k, l]) => { if (!p.f[k]) e.push(n + 'foto ' + l.toLowerCase()) });
-    if (tieneObs(p) && !p.novFotos.length) e.push(n + 'foto de la observación');
+    ANTES.forEach(([k, l]) => { if (!ok(p.f[k]) && !(p.f[k] && p.f[k].st === 'up')) e.push('📷 ' + n + 'foto ' + l.toLowerCase()) });
+    if (tieneObs(p) && !p.novFotos.some(x => x.st !== 'err')) e.push('📷 ' + n + 'foto de la observación');
   });
   const err = allPhotos(d).filter(x => x.st === 'err').length;
-  if (err) e.push(`${err} foto(s) no subieron — toca ↻ en la foto`);
-  return e;
+  if (err) e.push(`📷 ${err} foto(s) no subieron — toca ↻ en la foto`);
+  return d._omitir ? e.filter(x => !x.startsWith('📷')) : e;
 }
 
 function detailHTML() {
@@ -619,7 +619,8 @@ function detailHTML() {
   const cobrar = r.pares.flatMap(p => (p.extras || []).filter(x => x.estado === 'hecho' || x.estado === 'autorizado').map(x => `${x.tipo}${x.precio ? ' $' + x.precio : ''}`));
   return `<header class="top"><button class="icon" data-act="home">←</button><div class="brand">Orden #${esc(r.orden)}</div></header>
   <main>
-    ${r._errs?.length ? `<div class="errs"><b>Falta completar:</b><ul>${r._errs.map(e => `<li>${esc(e)}</li>`).join('')}</ul></div>` : ''}
+    ${r._errs?.length ? `<div class="errs"><b>Falta completar:</b><ul>${r._errs.map(e => `<li>${esc(e.replace('📷 ', ''))}</li>`).join('')}</ul>${r._errs.some(x => x.startsWith('📷')) ? `<button class="btn alt sm" style="width:100%;margin-top:8px" data-act="sinfoto">⚠️ Continuar sin estas fotos (indicar por qué)</button>` : ''}</div>` : ''}
+    ${omisionesHTML(r)}
     <div class="card hd"><div class="grow"><div class="n">${esc(r.cliente)}</div><div class="meta">${r.pares.length} par${r.pares.length > 1 ? 'es' : ''}${tel}<br>Recibió ${esc(r.recibidoPor || '—')} · ${ago(r.fecha)}${r.por_revisado ? ` · Revisó ${esc(r.por_revisado)}` : ''}${r._quien ? `<br>👤 Trabajando: <b>${esc(r._quien)}</b>` : ''}${(v => v ? `<br>Sistema: <b>${esc(v.estado)}</b>${v.entrega ? ' · entrega ' + fechaCorta(v.entrega) : ''}<br>${esc(v.zap.map(it => `${nombreServ(it)} ×${it.piezas || 1}`).join(', '))}` : '')(ventaDe(r))}</div></div>${pill(r.estado)}</div>
     ${porTraer(r) ? `<div class="demo">⏳ <b>${porTraer(r)} par${porTraer(r) > 1 ? 'es' : ''} por traer.</b> El cliente ya pagó; cuando lo traiga toca "Ya lo trajo · tomar fotos".</div>` : ''}
     ${r.obsFinal && r.estado === 'revisado' ? `<div class="guide" style="margin-bottom:12px;background:#fff7e0;border-color:#f5d27a;color:#6b4e00">📝 <b>Nota:</b> ${esc(r.obsFinal)}${r.porEmpaque ? ` — ${esc(r.porEmpaque)}` : ''}</div>` : ''}
@@ -683,11 +684,12 @@ function validarPaso2(r) {
   r.pares.forEach((p, i) => {
     const n = r.pares.length > 1 ? `Par ${i + 1}: ` : '';
     if (p.pendiente) return;
-    if (!p.sinPlant) PLANT.forEach(([k, l, s]) => { if (!ok(p.f[k])) e.push(`${n}foto de plantillas ${s} (o marca "No trae plantillas")`) });
+    if (!p.sinPlant) PLANT.forEach(([k, l, s]) => { if (!ok(p.f[k])) e.push(`📷 ${n}foto de plantillas ${s} (o marca "No trae plantillas")`) });
   });
-  const err = allPhotos(r).filter(x => x.st === 'err' || x.st === 'up').length;
-  if (err) e.push(`${err} foto(s) todavía no se guardan — espera o toca ↻`);
-  return e;
+  const up = allPhotos(r).filter(x => x.st === 'up').length, er = allPhotos(r).filter(x => x.st === 'err').length;
+  if (up) e.push(`${up} foto(s) todavía se están guardando — espera unos segundos`);
+  if (er) e.push(`📷 ${er} foto(s) no se guardaron — toca ↻`);
+  return r._omitir ? e.filter(x => !x.startsWith('📷')) : e;
 }
 /* ---------- Listo para retirar (mismo mensaje que Lavalyisto) ---------- */
 function telWa(t) { let d = String(t || '').replace(/\D/g, ''); if (!d) return null; if (d.startsWith('593')) return d; if (d.startsWith('0')) d = d.slice(1); return d.length < 8 ? null : '593' + d }
@@ -772,6 +774,27 @@ function extraHTML(r, p, x) {
   if (r.estado === 'revision' && x.estado === 'autorizado') h += `<div class="guide" style="margin-top:10px">💲 Agrégalo al cobro en facturación.</div><button class="btn sm" style="width:100%" data-act="xres" data-v="hecho" ${a}>Marcar servicio como realizado</button>`;
   return h + '</div>';
 }
+/* ---------- Continuar sin fotos: queda registrado quién y por qué ---------- */
+const MOTIVOS = ['Cliente apurado', 'Sin internet / no subía', 'Celular sin batería o cámara', 'Zapato muy sucio o mojado', 'Mucha gente en el local'];
+function pedirMotivo(faltan) {
+  return new Promise(res => {
+    const o = viewer(`<div class="card" style="max-width:420px;width:100%"><h3>⚠️ Continuar sin fotos</h3>
+      <p class="meta" style="margin:0 0 6px">Faltan:</p><ul style="margin:0 0 10px;padding-left:18px;font-size:14px">${faltan.map(x => `<li>${esc(x.replace('📷 ', ''))}</li>`).join('')}</ul>
+      <label class="fl">¿Por qué no se tomó? *</label>
+      <div class="chips">${MOTIVOS.map((m, i) => `<button class="chip" data-mi="${i}">${esc(m)}</button>`).join('')}</div>
+      <textarea class="in" rows="2" style="margin-top:8px" data-mt placeholder="Escribe el motivo"></textarea>
+      <p class="meta" style="margin:8px 0 0">Quedará registrado: <b>${esc(sesion?.nombre || cur?._quien || draft?.recibidoPor || '')}</b></p>
+      <div class="row" style="margin-top:12px"><button class="btn alt" data-act="closeov">Cancelar</button><button class="btn" data-mok>Continuar</button></div></div>`);
+    const ta = o.querySelector('[data-mt]');
+    o.querySelectorAll('[data-mi]').forEach(b => b.addEventListener('click', () => { ta.value = MOTIVOS[b.dataset.mi]; o.querySelectorAll('[data-mi]').forEach(x => x.classList.toggle('on', x === b)) }));
+    const obs = new MutationObserver(() => { if (!document.body.contains(o)) { obs.disconnect(); res(null) } }); obs.observe(document.body, { childList: true });
+    o.querySelector('[data-mok]').addEventListener('click', () => { const m = ta.value.trim(); if (m.length < 3) return toast('Escribe el motivo'); obs.disconnect(); o.remove(); res(m) });
+  });
+}
+function omisionesHTML(r) {
+  const L = r.omisiones || []; if (!L.length) return '';
+  return `<div class="card" style="border:2px solid var(--amb);background:#fffaf0"><h3>⚠️ Fotos no tomadas</h3>${L.map(x => `<div style="padding:6px 0;border-top:1px solid #f3e2bd"><b>${esc(x.etapa)}</b> — ${esc(x.por || '—')} · ${ago(x.t)}<div class="meta">Motivo: ${esc(x.motivo)}</div><div class="small">${esc((x.fotos || []).map(f => f.replace('📷 ', '')).join(' · '))}</div></div>`).join('')}</div>`;
+}
 function empaqueHTML(r) {
   const ed = r.estado === 'revision';
   return `<div class="card" style="border:2px solid ${r.empaquetado ? 'var(--mint)' : (r._showErr ? 'var(--red)' : 'var(--line)')}"><h3>📦 Empaquetado</h3>
@@ -809,8 +832,8 @@ async function saveNew() {
   if (errs.length) { render(); scrollTo({ top: 0, behavior: 'smooth' }); return }
   busy('Terminando de subir fotos…');
   await Promise.allSettled(allPhotos(d).map(p => p._p));
-  if (allPhotos(d).some(p => p.st === 'err')) { busy(); render(); scrollTo({ top: 0, behavior: 'smooth' }); toast('Algunas fotos no subieron. Revisa la conexión y toca ↻'); return }
-  const rec = { id: d.id, ventaId: d.ventaId || null, orden: d.orden.trim(), cliente: d.cliente.trim(), telefono: d.telefono.trim(), recibidoPor: d.recibidoPor || '', fecha: Date.now(), estado: 'recibido', pares: cleanPares(d.pares), gen: cleanObj(d.gen) };
+  if (!d._omitir && allPhotos(d).some(p => p.st === 'err')) { busy(); render(); scrollTo({ top: 0, behavior: 'smooth' }); toast('Algunas fotos no subieron. Revisa la conexión y toca ↻'); return }
+  const rec = { id: d.id, ventaId: d.ventaId || null, orden: d.orden.trim(), cliente: d.cliente.trim(), telefono: d.telefono.trim(), recibidoPor: d.recibidoPor || '', fecha: Date.now(), estado: 'recibido', pares: cleanPares(d.pares), gen: cleanObj(d.gen), omisiones: d.omisiones || [] };
   try {
     busy('Guardando…');
     await api.save(rec);
@@ -819,7 +842,7 @@ async function saveNew() {
 }
 
 async function persistCur(extra = {}) {
-  const r = cur, data = { pares: cleanPares(r.pares), gen: cleanObj(r.gen), empaquetado: !!r.empaquetado, obsFinal: r.obsFinal || '', notaEnviada: r.notaEnviada || '', ...extra };
+  const r = cur, data = { pares: cleanPares(r.pares), gen: cleanObj(r.gen), empaquetado: !!r.empaquetado, obsFinal: r.obsFinal || '', notaEnviada: r.notaEnviada || '', omisiones: r.omisiones || [], ...extra };
   await api.update(r.id, data);
   upsertCache({ ...stripCur(r), ...data });
 }
@@ -1082,13 +1105,36 @@ document.addEventListener('click', async ev => {
   if (a === 'draftdel') { borrarBorrador(); render(); return }
   if (a === 'tab') { tab = v; q = ''; render(); return }
   if (a === 'listo') { abrirListo(); return }
+  if (a === 'sinfoto') {
+    if (view === 'new') {
+      const errs = validate({ ...draft, _omitir: false }), faltan = errs.filter(x => x.startsWith('📷')), otros = errs.filter(x => !x.startsWith('📷'));
+      if (otros.length) return toast('Primero completa: ' + otros[0]);
+      const m = await pedirMotivo(faltan); if (!m) return;
+      draft.omisiones = [...(draft.omisiones || []), { etapa: 'Recepción', por: draft.recibidoPor || sesion?.nombre || '', motivo: m, t: Date.now(), fotos: faltan }];
+      draft._omitir = true; saveNew(); return;
+    }
+    if (view === 'detail') {
+      const etapa = cur.estado === 'recibido' ? 'Plantillas (producción)' : 'Producción';
+      const faltan = (cur._errs || []).filter(x => x.startsWith('📷')), otros = (cur._errs || []).filter(x => !x.startsWith('📷'));
+      if (otros.length) return toast('Primero: ' + otros[0]);
+      const m = await pedirMotivo(faltan); if (!m) return;
+      cur.omisiones = [...(cur.omisiones || []), { etapa, por: cur._quien || sesion?.nombre || '', motivo: m, t: Date.now(), fotos: faltan }];
+      cur._omitir = true; await setEstado('proceso'); cur._omitir = false; return;
+    }
+  }
   if (a === 'recibirpar') { const p = cur.pares.find(x => x.id === id); await quienEnOrden('Recibir par'); p._recibiendo = true; keepScroll(); return }
   if (a === 'cancelpar') { const p = cur.pares.find(x => x.id === id); p._recibiendo = false; keepScroll(); return }
   if (a === 'okpar') {
     const p = cur.pares.find(x => x.id === id);
     await Promise.allSettled([...Object.values(p.f), ...p.novFotos].map(x => x._p));
     const falta = ANTES.filter(([k]) => !ok(p.f[k])).map(([, l]) => l.toLowerCase());
-    if (falta.length || ((p.nota || '').trim() && !p.novFotos.some(ok))) { p._err = true; keepScroll(); toast(falta.length ? 'Falta foto: ' + falta.join(', ') : 'Falta la foto de la observación'); return }
+    const faltan = [...falta.map(x => '📷 foto ' + x), ...((p.nota || '').trim() && !p.novFotos.some(ok) ? ['📷 foto de la observación'] : [])];
+    if (faltan.length) {
+      p._err = true; keepScroll();
+      const m = await pedirMotivo(faltan); if (!m) return;
+      const i = cur.pares.indexOf(p);
+      cur.omisiones = [...(cur.omisiones || []), { etapa: `Par ${i + 1} recibido después`, por: cur._quien || sesion?.nombre || '', motivo: m, t: Date.now(), fotos: faltan }];
+    }
     p.pendiente = false; p._recibiendo = false; p._err = false; p.recibidoTarde = { por: cur._quien || sesion?.nombre || '', t: Date.now() };
     // Si la orden ya estaba revisada, vuelve a "En lavado" para que este par pase por plantillas, lavado y revisión
     const extra = cur.estado === 'revisado' ? { estado: 'proceso' } : {};
