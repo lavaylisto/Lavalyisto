@@ -706,6 +706,11 @@ function ObsZapatosInput({valor,onChange,maxPares=20}){
     ))}
   </div>);
 }
+// 🧺 Ropa por libras (LAVADO Y SECADO 15 LB / 25 LB, etc.)
+const esRopaLibrasLbl=lbl=>/\d+\s*(LB|LBS|LIBRAS?)\b/i.test(lbl||"");
+const ventaTieneRopaLibras=v=>(v?.items||[]).some(it=>!it.esProducto&&esRopaLibrasLbl(it.label));
+// 🧽 Pregunta al cliente por WhatsApp (en vez de preguntarlo en la venta) + aviso de responsabilidad
+const PREGUNTA_MANCHA_WA="\n🧽 *IMPORTANTE — AYÚDANOS A CUIDAR TU ROPA:*\n¿Entre tus prendas hay alguna que pueda *destiñir o manchar* el resto? (ej. ropa nueva de color fuerte, prendas oscuras que nunca se lavaron, etc.)\nRespóndenos por este medio indicando cuál, para lavarla por separado. 🙏\n\n⚠️ _Si no nos proporcionas esta información, Lava & Listo no se hace responsable por prendas que se destiñan o manchen durante el lavado._\n";
 const msgWa = (v, tipo) => {
   const L = "\u2501".repeat(15);
   const E = EMO;
@@ -714,14 +719,14 @@ const msgWa = (v, tipo) => {
   const obsZl=lineasObsZapatos(v.obsZapatos);
   const obsZLinea=obsZl.length?`\n👟 *Observaciones de tus zapatos:*\n${obsZl.map(x=>`  ${E.item} ${x}`).join("\n")}\n${L}`:"";
   if(tipo==="recibidoPrendas"){
-    return `${E.burbuja} *LAVA & LISTO* ${E.burbuja}\n_Lavanderia & Limpieza Especializada_\n${L}\n¡Hola *${v.clienteNombre}*! ${E.saludo}\n\n*Hoy recibimos su servicio de lavandería* ${E.check}\n\n${E.folio} *Folio:* ${v.folio}\n${L}\n*DETALLE DEL SERVICIO:*\n${items}\n${L}${obsZLinea}\n${pend>0?`${E.reloj} *Saldo pendiente:* $${pend.toFixed(2)}`:`${E.check} *Pagado en su totalidad*`}\n${E.fecha} *Su fecha de entrega será:* ${fmtDiaLargo(v.entrega)}\n${L}\n¡Gracias por confiar en nosotros! ${E.corazon}\n${E.pin} Ricaurte, Cuenca`;
+    return `${E.burbuja} *LAVA & LISTO* ${E.burbuja}\n_Lavanderia & Limpieza Especializada_\n${L}\n¡Hola *${v.clienteNombre}*! ${E.saludo}\n\n*Hoy recibimos su servicio de lavandería* ${E.check}\n\n${E.folio} *Folio:* ${v.folio}\n${L}\n*DETALLE DEL SERVICIO:*\n${items}\n${L}${obsZLinea}\n${pend>0?`${E.reloj} *Saldo pendiente:* $${pend.toFixed(2)}`:`${E.check} *Pagado en su totalidad*`}\n${E.fecha} *Su fecha de entrega será:* ${fmtDiaLargo(v.entrega)}\n${L}\n¡Gracias por confiar en nosotros! ${E.corazon}\n${E.pin} Ricaurte, Cuenca${ventaTieneRopaLibras(v)?PREGUNTA_MANCHA_WA:""}`;
   }
   if(tipo==="recibido"&&v.estado==="porRecibir"){
     return `${E.burbuja} *LAVA & LISTO* ${E.burbuja}\n_Lavanderia & Limpieza Especializada_\n${L}\n¡Hola *${v.clienteNombre}*! ${E.saludo}\nTu *PAGO* fue recibido ${E.check}\n\n${E.folio} *Folio:* ${v.folio}\n${L}\n*SERVICIO PAGADO:*\n${items}\n${L}\n${E.dinero} *Total:* $${(v.total||0).toFixed(2)}\n${pend>0?`${E.reloj} *Saldo pendiente:* $${pend.toFixed(2)}`:`${E.check} *Pagado en su totalidad*`}\n${L}\n🕒 *Aún no recibimos tus artículos para el servicio de lavandería.* Cuando los traigas te confirmaremos tu *fecha de entrega*.\n${L}\n¡Gracias por confiar en nosotros! ${E.corazon}\n${E.pin} Ricaurte, Cuenca`;
   }
   if(tipo==="recibido"){
     const manchaLinea=v.prendaManchaAviso?`\n${E.item} *Prenda que puede destiñir/manchar declarada:* ${v.prendaManchaObs}\n${L}`:"";
-    return `${E.burbuja} *LAVA & LISTO* ${E.burbuja}\n_Lavanderia & Limpieza Especializada_\n${L}\n¡Hola *${v.clienteNombre}*! ${E.saludo}\nTu orden fue *RECIBIDA* ${E.check}\n\n${E.folio} *Folio:* ${v.folio}\n${L}\n*DETALLE DEL SERVICIO:*\n${items}\n${L}${manchaLinea}${obsZLinea}\n${E.dinero} *Total:* $${(v.total||0).toFixed(2)}\n${pend>0?`${E.reloj} *Saldo pendiente:* $${pend.toFixed(2)}`:`${E.check} *Pagado en su totalidad*`}\n${E.fecha} *Entrega estimada:* ${fmtD(v.entrega)}\n${L}\n¡Gracias por confiar en nosotros! ${E.corazon}\n${E.pin} Ricaurte, Cuenca\n\n_No nos hacemos responsables por daños, manchas o decoloración en su ropa si la información sobre prendas que destiñen o manchan no fue proporcionada correctamente al momento de dejar la orden._`;
+    return `${E.burbuja} *LAVA & LISTO* ${E.burbuja}\n_Lavanderia & Limpieza Especializada_\n${L}\n¡Hola *${v.clienteNombre}*! ${E.saludo}\nTu orden fue *RECIBIDA* ${E.check}\n\n${E.folio} *Folio:* ${v.folio}\n${L}\n*DETALLE DEL SERVICIO:*\n${items}\n${L}${manchaLinea}${obsZLinea}\n${E.dinero} *Total:* $${(v.total||0).toFixed(2)}\n${pend>0?`${E.reloj} *Saldo pendiente:* $${pend.toFixed(2)}`:`${E.check} *Pagado en su totalidad*`}\n${E.fecha} *Entrega estimada:* ${fmtD(v.entrega)}\n${L}\n¡Gracias por confiar en nosotros! ${E.corazon}\n${E.pin} Ricaurte, Cuenca${ventaTieneRopaLibras(v)?PREGUNTA_MANCHA_WA:""}`;
   }
   if(tipo==="entregado"){
     return `💙 *${v.clienteNombre}, NOS IMPORTA TU OPINIÓN*\n\n¿Cómo estuvo tu experiencia con nosotros? 🫧\n\n1️⃣ Muy malo\n2️⃣ Malo\n3️⃣ Regular\n4️⃣ Bueno\n5️⃣ Excelente\n\nTu opinión nos ayuda muchísimo a seguir mejorando. 🫶🏻`;
@@ -1968,16 +1973,11 @@ function OrdenCard({v,setVentas,addAbono,setTicket,upsertVenta,clientes,setClien
             <label style={S.lbl}>📅 Fecha de entrega</label>
             <input type="date" style={{...S.inp,marginBottom:4}} min={fechaHoyLocal()} value={recepcion.entrega} onChange={e=>setRecepcion({...recepcion,entrega:e.target.value})}/>
             <div style={{fontSize:11,color:"#2e7d32",marginBottom:10,textTransform:"capitalize"}}>{recepcion.entrega?fmtDiaLargo(recepcion.entrega):""}</div>
-            {(v.items||[]).some(it=>esZapatoItemLbl(it.label))&&(<>
-              <label style={S.lbl}>👟 Observaciones de los zapatos</label>
-              <ObsZapatosInput valor={recepcion.obs} onChange={o=>setRecepcion({...recepcion,obs:o})}/>
-            </>)}
             <div style={{display:"flex",gap:8,marginTop:14}}>
               <button style={{...S.btnC,flex:1}} onClick={()=>setRecepcion(null)}>Cancelar</button>
               <button style={{...S.btnP,flex:2}} onClick={()=>{
                 if(!recepcion.entrega){alert("Elige la fecha de entrega");return;}
-                const eZ=errorObsZapatos(recepcion.obs);if(eZ){alert("👟 "+eZ);return;}
-                const obs=limpiarObsZapatos(recepcion.obs);
+                const obs=v.obsZapatos||null; // 👟 las novedades de zapatos se registran en la app de fotos
                 const act={...v,estado:"recibido",entrega:recepcion.entrega,obsZapatos:obs,prendasRecibidasEn:new Date().toISOString(),prendasRecibidasPor:sesion?.nombre||null};
                 guardarVentaFn(setVentas,upsertVenta,v.folio,x=>({...x,estado:"recibido",entrega:recepcion.entrega,obsZapatos:obs,prendasRecibidasEn:act.prendasRecibidasEn,prendasRecibidasPor:act.prendasRecibidasPor}));
                 setRecepcion(null);setWaRecepcion(act);
@@ -5178,9 +5178,8 @@ function NuevaVenta({ventas,setVentas,clientes,setClientes,empleadas,setTicket,s
     if(!cId&&mC==="buscar"){setErr("Selecciona o crea un cliente");return;}
     if(mC==="nuevo"&&!nC.nombre.trim()){setErr("Escribe el nombre del cliente");return;}
     // 🧽 Obligatorio antes de continuar: ¿hay alguna prenda que pueda manchar/destiñir el resto de la carga?
-    if(!sinPrendas){const eZ=errorObsZapatos(obsZapatos);if(eZ){setErr("👟 "+eZ);return;}}
-    if(tienePrendaMancha===null){setErr("Falta indicar si hay alguna prenda que pueda manchar o destiñir el resto de la carga (Sí/No)");return;}
-    if(tienePrendaMancha&&!obsPrendaMancha.trim()){setErr("Describe cuál es la prenda que puede manchar antes de continuar");return;}
+    // 🧽 La pregunta de prendas que pueden manchar ahora va al cliente por WhatsApp (mensaje de recepción), solo si hay ropa por libras.
+    // 👟 Las observaciones de zapatos se registran en la app de fotos.
     const bruto=calcT();
     const cumpleOk=(mC==="buscar"&&clientes.find(c=>c.id===cId&&puedeUsarDescCumple(c)))||(mC==="nuevo"&&!!cicloCumpleVigente(nC.nacimiento));
     const descC=cumpleOk&&descCumple?+(bruto*DESC_CUMPLE).toFixed(2):0;
@@ -5228,7 +5227,7 @@ function NuevaVenta({ventas,setVentas,clientes,setClientes,empleadas,setTicket,s
       ...(sinPrendas&&!todosProductos?{pagoAnticipado:true}:{}),
       ...(excepcion&&tPago!=="completo"?{excepcionPagoPromo:excepcion}:{}),
       cuponId:cupApl?.id||null,
-      prendaManchaAviso:!!tienePrendaMancha,prendaManchaObs:tienePrendaMancha?obsPrendaMancha.trim():null,
+      prendaManchaPreguntaWa:items.some(it=>{if(it.esProducto)return false;const lbl=it.custom?it.lC:(servicios.find(x=>x.id===it.servId)?.label||"");return esRopaLibrasLbl(lbl);}),
       ...(!sinPrendas&&limpiarObsZapatos(obsZapatos)?{obsZapatos:limpiarObsZapatos(obsZapatos)}:{}),
       boletoResenaSolicitado:!!boletoResena,protocoloCumplido:!!protocoloCumplido};
     setVentas([v,...ventas]);if(upsertVenta)upsertVenta(v);
@@ -5438,26 +5437,9 @@ function NuevaVenta({ventas,setVentas,clientes,setClientes,empleadas,setTicket,s
           }
         </div>
       </Card>
-      {!sinPrendas&&items.some(it=>{const lbl=it.custom?it.lC:it.esProducto?"":(servicios.find(x=>x.id===it.servId)?.label||"");return esZapatoItemLbl(lbl);})&&(
-        <Card title="👟 Observaciones de los zapatos">
-          <div style={{fontSize:12,color:"#888",marginBottom:8}}>Revisa los zapatos con el cliente. Indica cuántos pares tienen fallas y, por cada uno, la marca y qué le falta. Sale en el mensaje de WhatsApp y en la orden.</div>
-          <ObsZapatosInput valor={obsZapatos} onChange={setObsZapatos}/>
-        </Card>
+      {!sinPrendas&&items.some(it=>{if(it.esProducto)return false;const lbl=it.custom?it.lC:(servicios.find(x=>x.id===it.servId)?.label||"");return esRopaLibrasLbl(lbl);})&&(
+        <div style={{background:"#fff8e1",border:"1px solid #f59e0b",color:"#8a5a00",borderRadius:10,padding:"8px 12px",fontSize:12,marginBottom:12}}>🧽 En el mensaje de WhatsApp de recepción se le preguntará al cliente si trae prendas que puedan destiñir o manchar, con el aviso de que si no informa no nos hacemos responsables.</div>
       )}
-      <Card title="🧽 Prendas que pueden manchar">
-        <div style={{fontSize:13,color:"#1a3c5e",marginBottom:10}}>¿El cliente trae alguna prenda que pueda <strong>destiñir o manchar</strong> el resto de la carga? (ej. ropa nueva de color fuerte, prendas oscuras sin lavar antes, etc.)</div>
-        <div style={{display:"flex",gap:8,marginBottom:10}}>
-          <button style={{...S.pill,flex:1,textAlign:"center",...(tienePrendaMancha===false?S.pillA:{})}} onClick={()=>{setTienePrendaMancha(false);setObsPrendaMancha("");setErr("");}}>No</button>
-          <button style={{...S.pill,flex:1,textAlign:"center",...(tienePrendaMancha===true?{...S.pillA,background:"#e65100",border:"1.5px solid #e65100"}:{})}} onClick={()=>{setTienePrendaMancha(true);setErr("");}}>Sí</button>
-        </div>
-        {tienePrendaMancha===true&&(
-          <div>
-            <label style={S.lbl}>¿Cuál prenda? (obligatorio)</label>
-            <textarea style={{...S.inp,minHeight:56,resize:"vertical"}} placeholder="ej. Camiseta roja nueva, chompa negra..." value={obsPrendaMancha} onChange={e=>{setObsPrendaMancha(e.target.value);setErr("");}}/>
-          </div>
-        )}
-        {tienePrendaMancha===null&&<div style={{fontSize:11,color:"#e65100",fontWeight:600}}>⚠️ Debes responder Sí o No antes de registrar la venta.</div>}
-      </Card>
       {sorteoActivoHoy(sorteos)&&(
         <Card title="🌟 Boleto extra por seguirnos y dejar reseña">
           <div style={{fontSize:13,color:"#1a3c5e",marginBottom:10}}>¿El cliente acepta seguirnos en redes (Instagram/Facebook) y dejarnos una reseña en Google? Si acepta, se le suma <strong>1 boleto extra</strong> al sorteo activo.</div>
