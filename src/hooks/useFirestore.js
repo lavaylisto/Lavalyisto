@@ -74,6 +74,14 @@ export function useCollection(colName, localKey, defaultVal = []) {
   const [data, setDataState] = useState(() => visibles(leerLocal(localKey, defaultVal)));
   const [nube, setNube] = useState(false);
   const actual = useRef(data); // copia sincronizada de "data", para calcular la lista sin esperar a React
+  // 🧷 Última versión conocida de CADA documento según la nube. Al guardar, solo se envían los campos que
+  // este equipo realmente cambió. Así un equipo con datos viejos ya no "pisa" lo que otro guardó
+  // (ej. un cobro que volvía a salir pendiente, o el mensaje de calificación que se volvía a pedir).
+  const base = useRef(null);
+  if (base.current === null) {
+    base.current = new Map();
+    (data || []).forEach((it) => { const k = claveDe(it); if (k) base.current.set(k, it); });
+  }
   // 💾 Guardado diferido: comprimir listas grandes tarda, así que se guarda 1,5 s después del último cambio
   // (no en cada clic). La marca de sincronización pendiente se escribe solo si ese guardado salió bien.
   const timerGuardar = useRef(null);
@@ -143,6 +151,7 @@ export function useCollection(colName, localKey, defaultVal = []) {
 
         if (completa) {
           const docs = snap.docs.map((d) => ({ ...d.data(), _docId: d.id }));
+          docs.forEach((d) => base.current.set(claveDe(d), d));
           if (delServidor) snap.docs.forEach((d, i) => { const u = docs[i]._updatedAt; if (!d.metadata.hasPendingWrites && u && u > maxTs) maxTs = u; });
           // Se conserva lo creado en este equipo que todavía no llegó a la nube (sin _docId)
           const enServidor = new Set(docs.map(claveDe));
@@ -155,6 +164,7 @@ export function useCollection(colName, localKey, defaultVal = []) {
             const d = { ...ch.doc.data(), _docId: ch.doc.id };
             if (ch.type === "removed") d._deleted = true; // borrado real en una consulta completa
             if (delServidor && !ch.doc.metadata.hasPendingWrites && d._updatedAt && d._updatedAt > maxTs) maxTs = d._updatedAt;
+            if (!d._deleted) base.current.set(claveDe(d), d);
             cambios.push(d);
           });
           if (cambios.length) {
@@ -211,9 +221,28 @@ export function useCollection(colName, localKey, defaultVal = []) {
     if (!firebaseListo || !db) return;
     try {
       await authReady;
-      const payload = { ...item, _updatedAt: new Date().toISOString() };
       const id = item._docId || item.folio || item.id?.toString();
-      if (id) await setDoc(doc(db, colName, String(id)), payload, { merge: true });
+      if (!id) return;
+      const k = String(id);
+      const previo = base.current.get(k) || base.current.get(claveDe(item));
+      let payload;
+      if (previo) {
+        // Solo los campos que cambiaron respecto a la última versión conocida de la nube
+        payload = {};
+        const igual = (a, b) => { try { return JSON.stringify(a) === JSON.stringify(b); } catch { return false; } };
+        Object.keys(item).forEach((f) => {
+          if (f === "_updatedAt" || f === "_docId") return;
+          if (item[f] === undefined) return;
+          if (!igual(item[f], previo[f])) payload[f] = item[f];
+        });
+        if (Object.keys(payload).length === 0) return; // nada cambió: no se escribe
+      } else {
+        payload = { ...item }; // documento nuevo (o sin versión conocida): se envía completo
+        delete payload._docId;
+      }
+      payload._updatedAt = new Date().toISOString();
+      await setDoc(doc(db, colName, k), payload, { merge: true });
+      base.current.set(k, { ...(previo || {}), ...payload, _docId: k });
     } catch (e) {
       console.error("Error guardando en " + colName + ":", e.message);
       // ⚠️ Avisar en pantalla (1 vez por minuto): si no se guarda en la nube, el cambio se pierde al sincronizar
